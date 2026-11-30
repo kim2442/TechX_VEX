@@ -185,70 +185,39 @@ def update_claw():
 # --- Arm logic --- 
 
 ARM_MAX_DEG = 400   # max height is 405 (here, 5 deg margin)
-
-# PID constants - tune these for your arm
-ARM_KP = 0.15
-ARM_KD = 0.02
 ARM_UP_MAX_VOLT = 8.5
 ARM_DOWN_MAX_VOLT = 4
+ARM_HOLD_DELAY_MS = 100
 
 arm_direction = None
-arm_prev_error = 0.0
-'''
-def update_arm():
-    """R1: raise arm. R2: lower arm. Uses PID position control for smooth movement."""
-    global arm_prev_error
+arm_brake_started_at = None
 
-    r1_pressed = controller_1.buttonR1.pressing()
-    r2_pressed = controller_1.buttonR2.pressing()
-    current_pos = Arm.position(DEGREES)
-
-    if r1_pressed and current_pos < ARM_MAX_DEG:
-        target_pos = ARM_MAX_DEG
-    elif r2_pressed:
-        target_pos = 0
-    else:
-        Arm.stop()
-        arm_prev_error = 0.0
-        return
-
-    error = target_pos - current_pos
-    derivative = error - arm_prev_error
-    arm_prev_error = error
-
-    output = ARM_KP * error + ARM_KD * derivative
-
-    if output > 0:
-        output = min(output, ARM_UP_MAX_VOLT)
-        Arm.spin(FORWARD, output, VOLT)
-    else:
-        output = max(output, -ARM_DOWN_MAX_VOLT)
-        Arm.spin(REVERSE, -output, VOLT)
-'''
 def update_arm():
     """R1: raise arm. R2: lower arm."""
-    global arm_direction
+    global arm_direction, arm_brake_started_at
 
-    if controller_1.buttonR1.pressing() and Arm.position(DEGREES) < ARM_MAX_DEG: #to avoid overextension
+    if controller_1.buttonR1.pressing() and Arm.position(DEGREES) < ARM_MAX_DEG:
         target_direction = "up"
     elif controller_1.buttonR2.pressing():
         target_direction = "down"
-    else: 
+    else:
         target_direction = None
 
-    if target_direction == arm_direction:
-        return #only send motor commands when direction of the arm changes
-    arm_direction = target_direction
-
-    if target_direction == "up":
-        Arm.spin(FORWARD, ARM_UP_MAX_VOLT, VOLT)
-    elif target_direction == "down":
-        Arm.spin(REVERSE, ARM_DOWN_MAX_VOLT, VOLT)
-    else:
-        Arm.stop(BRAKE)
-        wait(100, MSEC)
-        Arm.stop(HOLD)
-
+    if target_direction != arm_direction:
+        arm_direction = target_direction
+        if target_direction == "up":
+            arm_brake_started_at = None
+            Arm.spin(FORWARD, ARM_UP_MAX_VOLT, VOLT)
+        elif target_direction == "down":
+            arm_brake_started_at = None
+            Arm.spin(REVERSE, ARM_DOWN_MAX_VOLT, VOLT)
+        else:
+            Arm.stop(BRAKE)
+            arm_brake_started_at = brain.timer.time(MSEC)
+    elif arm_brake_started_at is not None:
+        if brain.timer.time(MSEC) - arm_brake_started_at >= ARM_HOLD_DELAY_MS:
+            Arm.stop(HOLD)
+            arm_brake_started_at = None
    
 # --- Autonomous side selector ---
 
@@ -296,17 +265,17 @@ draw_side_selector()
 # --- PID Constants for Autonomous ---
 
 # Drive PID (using motor encoders for distance)
-DRIVE_KP = 0.8
+DRIVE_KP = 0.2
 DRIVE_KI = 0.0
 DRIVE_KD = 0.08
 
 # Turn PID (using inertial sensor)
-TURN_KP = 1.3
+TURN_KP = 1.15
 TURN_KI = 0.0
-TURN_KD = 0.04
+TURN_KD = 0.08
 
 # PID timing
-PID_LOOP_DELAY = 10  # msec
+PID_LOOP_DELAY = 10  # msec 
 
 # Wheel circumference (inches) - adjust for your wheels
 WHEEL_DIAMETER = 4.0  # inches
@@ -332,7 +301,7 @@ class PIDController:
         self.prev_error = error
         return self.kp * error + self.ki * self.integral + self.kd * derivative
     
-    def reset(self):
+    def reset(self): 
         self.integral = 0.0
         self.prev_error = 0.0
 
@@ -345,7 +314,7 @@ def move_bot(inches, seconds, stop=True):
     if seconds <= 0:
         return
 
-    MAX_IPS = (600 / 60) * WHEEL_CIRCUMFERENCE / GEAR_RATIO  # ~83.77 in/sec at 100%
+    MAX_IPS = (200 / 60) * WHEEL_CIRCUMFERENCE / GEAR_RATIO  # ~28 in/sec at 100%
     target_ips = abs(inches) / seconds
     direction = 1 if inches >= 0 else -1  # 1 = forward, -1 = reverse
 
@@ -354,12 +323,13 @@ def move_bot(inches, seconds, stop=True):
 
     pid = PIDController(DRIVE_KP, DRIVE_KI, DRIVE_KD)
     target_deg = inches_to_degrees(abs(inches))
+    pid.prev_error = target_deg
     start_time = brain.timer.time(MSEC)
     timeout = seconds + 1.0
 
     # Velocity feedforward: target velocity in motor degrees/sec
     target_vel_dps = (target_ips / WHEEL_CIRCUMFERENCE) * 360 * GEAR_RATIO
-    # Convert to percent of max motor velocity (600 RPM = 3600 deg/sec)
+    # Convert to percent of max motor velocity (200 RPM = 1200 deg/sec)
     MAX_MOTOR_DPS = 1200.0
     feedforward_pct = min(100, max(0, (target_vel_dps / MAX_MOTOR_DPS) * 100))
     SLEW_STEP = 8.0  # max % speed change per 10 ms (lower = smoother, higher = snappier)
@@ -374,17 +344,19 @@ def move_bot(inches, seconds, stop=True):
         error = target_deg - avg_pos
 
         # Exit conditions: close to target OR timeout
-        error_tolerance_deg = max(50, target_deg * 0.05)  # 5% of target or 50 deg minimum
+        error_tolerance_deg = min(50, max(8, target_deg * 0.05))  # 5% of target or 50 deg minimum
         if abs(error) < error_tolerance_deg or elapsed > timeout:
             break
 
-        pid_output = pid.compute(error, dt)
+        pid_output = max(-100, min(100, pid.compute(error, dt))) #Allows for commands to flow easily and easily change speed without jerking of brakes
         if stop:
-            # Blend down smoothly toward the target when stopping
-            desired = direction * min(100, max(12, pid_output))
+            # Keep at least 12% power to overcome friction, signed toward the target
+            if abs(pid_output) < 12:
+                pid_output = math.copysign(12, error)
+            desired = direction * pid_output
         else:
             # Hold target cruising speed right through the handoff
-            desired = direction * max(min(feedforward_pct, 100), 15)
+            desired = direction * max(feedforward_pct, 15)
 
         # Ramp smoothly from prev_output instead of jumping instantly
         diff = desired - prev_output
@@ -612,9 +584,16 @@ def autonomous(): #(robot should be placed right in the center with pin held)
     move_bot(10, 1.2)       # was 0.4s @ 6.7 IPS = 2.7 in
     wait(0.3, SECONDS)
     Claw.stop()
-
-
-
+'''
+def autonomous(): # This is for testing the turn in place PID Run this and observe if oscillate between angle Increase Kp till slight overshoot then increase Kd till no longer overshoot
+    turn_in_place(90)
+    wait(0.5, SECONDS)
+    turn_in_place(-90)
+    wait(0.5, SECONDS)
+    turn_in_place(45)
+    wait(0.5, SECONDS)
+    turn_in_place(-45)
+'''
 # Clear console output buffer before starting main loop
 print("\033[2J")
 wait(200, MSEC)
