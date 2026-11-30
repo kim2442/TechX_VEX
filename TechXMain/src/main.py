@@ -617,8 +617,8 @@ def autonomous(): #(robot should be placed right in the center with pin held)
     wait(0.2, SECONDS)
     control_arm(4, 70) #Set pin in goal
     wait(0.1, SECONDS)
-    move_bot(-10.1, 0.2)     # was 0.2s @ -60%
     Claw.spin(FORWARD, 100, PERCENT) # Open Claw
+    move_bot(-10.1, 0.2)     # was 0.2s @ -60% 
     wait(0.2, SECONDS)
     move_bot(-8.4, 0.15)     # was 0.15s @ -66.6%
     Claw.stop()
