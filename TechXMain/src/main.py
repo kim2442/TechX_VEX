@@ -28,13 +28,13 @@ Arm = MotorGroup(Arm_motor_a, Arm_motor_b)
 
 Claw = Motor(Ports.PORT13, GearSetting.RATIO_18_1, False)
 
-RightMotors_motor_a = Motor(Ports.PORT1, GearSetting.RATIO_6_1, False)
-RightMotors_motor_b = Motor(Ports.PORT3, GearSetting.RATIO_6_1, False)
+RightMotors_motor_a = Motor(Ports.PORT1, GearSetting.RATIO_18_1, False)
+RightMotors_motor_b = Motor(Ports.PORT3, GearSetting.RATIO_18_1, False)
 RightMotors = MotorGroup(RightMotors_motor_a, RightMotors_motor_b)
 
 # Left side reversed so FORWARD on both groups drives the robot forward (required by SmartDrive)
-LeftMotors_motor_a = Motor(Ports.PORT2, GearSetting.RATIO_6_1, True)
-LeftMotors_motor_b = Motor(Ports.PORT4, GearSetting.RATIO_6_1, True)
+LeftMotors_motor_a = Motor(Ports.PORT2, GearSetting.RATIO_18_1, True)
+LeftMotors_motor_b = Motor(Ports.PORT4, GearSetting.RATIO_18_1, True)
 LeftMotors = MotorGroup(LeftMotors_motor_a, LeftMotors_motor_b)
 
 arm_sensor = Rotation(Ports.PORT10, False) #unused
@@ -274,17 +274,18 @@ draw_side_selector()
 
 WHEEL_DIAMETER = 10.4  # cm
 WHEEL_CIRCUMFERENCE = WHEEL_DIAMETER * math.pi
-GEAR_RATIO = 72 / 48  # 48t (motor) driving 72t (wheel) = 1.5 motor revs per wheel rev
-MAX_CMPS = (600 / 60) * WHEEL_CIRCUMFERENCE / GEAR_RATIO  #maximum speed; ~213 cm/sec at 100% (blue 600 RPM cartridges)
-MIN_DRIVE_PCT = 3  # slowest move_bot speed (~6 cm/s); raise if slow moves stall or creep
+EXT_GEAR_RATIO = 48 / 72 
+MOTOR_REVS_PER_WHEEL_REV = 72 / 48  # 48t (motor) driving 72t (wheel) = 1.5 motor revs per wheel rev
+MAX_CMPS = (200 / 60) * WHEEL_CIRCUMFERENCE / MOTOR_REVS_PER_WHEEL_REV  #maximum speed; ~213 cm/sec at 100% (blue 600 RPM cartridges)
+MIN_DRIVE_PCT = 4  # slowest move_bot speed (~6 cm/s); raise if slow moves stall or creep
 
 drivetrain = SmartDrive(
     LeftMotors, RightMotors, inertial_sensor,
-    WHEEL_CIRCUMFERENCE,
-    32.0, #width
-    21.7, #length
-    DistanceUnits.CM,
-    GEAR_RATIO,  # TODO: verify with a 60 cm drive_for test; if it goes ~40 cm or ~90 cm, use 1 / GEAR_RATIO
+    WHEEL_CIRCUMFERENCE * 10,
+    320, #width
+    217, #length
+    MM,
+    EXT_GEAR_RATIO,  # TODO: verify with a 60 cm drive_for test; if it goes ~40 cm or ~90 cm, use 1 / GEAR_RATIO
 )
 drivetrain.set_stopping(BRAKE)
 drivetrain.set_turn_velocity(40, PERCENT)
@@ -301,41 +302,76 @@ def move_bot(cm, seconds, stop=True):
     direction = FORWARD if cm > 0 else REVERSE
 
     if stop:
-        # drivetrain.set_timeout(seconds + 1, SECONDS)  # DEBUG: timeout disabled
-        drivetrain.drive_for(direction, abs(cm), DistanceUnits.CM, speed_pct, PERCENT)
+        drivetrain.set_timeout(seconds + 1, SECONDS)  # DEBUG: timeout disabled
+        drivetrain.drive_for(direction, abs(cm) * 10, MM, speed_pct, PERCENT)
         return
 
     # Rolling handoff: drive at speed until the encoders show the distance, then return without stopping
-    target_deg = abs(cm) / WHEEL_CIRCUMFERENCE * 360 * GEAR_RATIO
+    target_deg = abs(cm) / WHEEL_CIRCUMFERENCE * 360 * MOTOR_REVS_PER_WHEEL_REV
     LeftMotors.set_position(0, DEGREES)
     RightMotors.set_position(0, DEGREES)
     start_time = brain.timer.time(MSEC)
     drivetrain.drive(direction, speed_pct, PERCENT)
     while (abs(LeftMotors.position(DEGREES)) + abs(RightMotors.position(DEGREES))) / 2 < target_deg:
-        # if brain.timer.time(MSEC) - start_time > (seconds + 1) * 1000:  # DEBUG: timeout disabled
-        #     break
+        if brain.timer.time(MSEC) - start_time > (seconds + 1) * 1000:  # DEBUG: timeout disabled
+             break
         wait(10, MSEC)
 
-def turn_to(heading_deg):
-    """Turns to an absolute heading in degrees (0 = facing forward at auton start; positive = right).
+def turn_to(heading_deg, timeout=1.5):
+    """PD turn to an absolute heading in degrees (0 = forward at auton start; positive = right).
     Mirrored automatically for the right auton side."""
     if auton_side == "right":
         heading_deg = -heading_deg
-    # drivetrain.set_timeout(3, SECONDS)  # DEBUG: timeout disabled
-    drivetrain.turn_to_heading(heading_deg % 360, DEGREES)
-    
+
+    target = heading_deg % 360
+
+    kP = 0.26          # turning strength
+    kD = 1.05         # damping / braking
+    MAX_VOLTS = 8.0    # cap turn speed
+    MIN_VOLTS = 3    # minimum voltage to overcome friction when stopped short
+    TOLERANCE = 2.0    # degrees
+    SETTLE_MS = 50     # must stay within tolerance this long to finish
+
+    prev_error = (target - inertial_sensor.heading(DEGREES) + 540) % 360 - 180
+    settled_at = None
+    start_time = brain.timer.time(MSEC)
+
+    while True:
+        now = brain.timer.time(MSEC)
+        if now - start_time > timeout * 1000:
+            break
+
+        error = (target - inertial_sensor.heading(DEGREES) + 540) % 360 - 180
+        derivative = error - prev_error
+        prev_error = error
+
+        if abs(error) <= TOLERANCE:
+            LeftMotors.stop(BRAKE)
+            RightMotors.stop(BRAKE)
+            if settled_at is None:
+                settled_at = now
+            elif now - settled_at >= SETTLE_MS:
+                break
+        else:
+            settled_at = None
+            output = kP * error + kD * derivative
+            if abs(output) < MIN_VOLTS and abs(derivative) < 0.25:
+                output = math.copysign(MIN_VOLTS, error)
+            output = max(-MAX_VOLTS, min(MAX_VOLTS, output))
+
+            LeftMotors.spin(FORWARD, output, VOLT)
+            RightMotors.spin(REVERSE, output, VOLT)
+
+        wait(10, MSEC)
+
+    LeftMotors.stop(BRAKE)
+    RightMotors.stop(BRAKE)
 def control_arm(raise_pct, velocity=60, timeout=2.0):
     """Moves the arm to raise_pct percent of its maximum height (405 degrees) at the given velocity percent.
 """
     goal_rotation = (raise_pct / 100) * 405
-    Arm.spin_to_position(goal_rotation, DEGREES, velocity, PERCENT, wait=False)
-    
-    start_time = brain.timer.time(MSEC)
-    while Arm.is_spinning():
-        # if (brain.timer.time(MSEC) - start_time) > timeout * 1000:  # DEBUG: timeout disabled
-        #     Arm.stop(BRAKE)
-        #     break
-        wait(10, MSEC)
+    Arm.set_timeout(timeout, SECONDS)
+    Arm.spin_to_position(goal_rotation, DEGREES, velocity, PERCENT, wait=True)
 
 # --- Event Callbacks (Input Handling) ---
 
@@ -449,42 +485,45 @@ def autonomous():
 
     # move_bot(cm, seconds): speed = distance / time (max 70 cm/s)
 
-    move_bot(40,5)
+    # move_bot(20,5)
 
     #Free toggle mechanism (initially tied down by rubber bands for space)
-    # move_bot(20.3, 0.2)
-    # wait(0.05, SECONDS)
-    # control_arm(50, 70)
-    # wait(0.05, SECONDS)
-    # control_arm(0, 80) 
+    move_bot(20.3, 0.3)
+    wait(0.05, SECONDS)
+    control_arm(50, 70)
+    wait(0.05, SECONDS)
+    control_arm(0, 80) 
 
-    # #Do toggle
-    # move_bot(-8.1, 0.25)
-    # control_arm(16, 27) # Lift 1st toggle
-    # control_arm(10, 50)  # set low
-    # move_bot(-1.9, 0.15)
-    # control_arm(16, 27) #second toggle
+    #Do toggle
+    move_bot(-8.4, 0.2)
+    control_arm(17.5, 27) # Lift 1st toggle
+    control_arm(10, 50)  # set low
+    move_bot(-1.5, 0.15)
+    control_arm(17.5, 27) #second toggle
+    control_arm(25, 27)
+    wait(0.05, SECONDS)
+    move_bot(5.1, 0.43)
+    wait(0.05, SECONDS)
+    turn_to(-60) # Turn to 1st goal
+    move_bot(52, 1.5)
+    wait(0.05, SECONDS)
+    move_bot(-5, 0.3)
+    wait(0.05, SECONDS)
+    control_arm(4, 35) #Set pin in goal
+    wait(0.1, SECONDS)
+    Claw.spin(FORWARD, 100, PERCENT) # Open Claw
+    wait(0.05, SECONDS)
+    move_bot(-20.3, 0.4)
+    Claw.stop()
 
-    # wait(0.05, SECONDS)
-    # move_bot(5.1, 0.43)
-    # turn_to(58) # Turn to 1st goal
-    # move_bot(53.3, 1.4)
-    # wait(0.05, SECONDS)
-    # move_bot(-7.6, 0.3)
-    # wait(0.05, SECONDS)
-    # control_arm(4, 35) #Set pin in goal
-    # wait(0.05, SECONDS)
-    # Claw.spin(FORWARD, 100, PERCENT) # Open Claw
-    # move_bot(-20.3, 0.4)
-    # Claw.stop()
-
-    # wait(0.03, SECONDS)
-    # turn_to(21) # Turn to face forward (was 58 then -37 relative)
-    # Claw.spin(REVERSE, 100, PERCENT)
-    # move_bot(40.6, 1.3, stop=False)
-    # move_bot(25.4, 1.2)
-    # wait(0.3, SECONDS)
-    # Claw.stop()
+    wait(0.03, SECONDS)
+    control_arm(0, 35)
+    turn_to(-34) # Turn to face forward (was 58 then -37 relative)
+    Claw.spin(REVERSE, 100, PERCENT)
+    move_bot(36, 0.7, stop=False)
+    move_bot(30, 1.5)
+    wait(0.3, SECONDS)
+    Claw.stop()
 
 # Clear console output buffer before starting main loop
 print("\033[2J")
