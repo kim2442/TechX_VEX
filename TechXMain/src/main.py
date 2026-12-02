@@ -553,8 +553,8 @@ def autonomous():
 
     #Free toggle mechanism (initially tied down by rubber bands for space)
     control_arm(8, 30)
-    move_bot(20.3, 0.3)
-    control_arm(50, 70)
+    move_bot(18, 0.3)
+    control_arm(45, 70)
     control_arm(5, 80) 
     auton_log("freed toggle")
 
@@ -562,7 +562,7 @@ def autonomous():
     move_bot(-8.4, 0.2)
     control_arm(17.5, 27) # Lift 1st toggle
     control_arm(10, 50)   # set low
-    move_bot(-2.3, 0.15)
+    move_bot(-2.65, 0.15)
     control_arm(25, 27)   # second toggle (combined 20->25 into one smooth lift)
     move_bot(5.1, 0.43)
     auton_log("done toggles")
@@ -578,12 +578,14 @@ def autonomous():
     auton_log("scored 1st goal")
 
     control_arm(0, 35, wait_done=False) # lower arm while turning
-    turn_to(-25)
+    turn_to(-28)
     Claw.spin(REVERSE, 100, PERCENT)
     move_bot(36, 0.7, stop=False)
-    move_bot(30, 1.5, heading=-35)  # smoothly curve to -35 deg while rolling, then brake
-    wait(0.3, SECONDS)
+    move_bot(30, 1.5, heading=-32)  # smoothly curve to -35 deg while rolling, then brake
+    wait(0.1, SECONDS)
     Claw.stop()
+    control_arm(30, 35, wait_done=False)
+    move_bot(30, 2, heading=-180)  # smoothly curve to -170 deg while rolling, then brake
     auton_log("auton complete")
 
 print("\033[2J")
