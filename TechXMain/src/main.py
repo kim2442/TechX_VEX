@@ -59,6 +59,13 @@ controller_precision = 0
 
 # --- Utility Functions  ---
 
+# def initialize_random_seed():
+#     wait(100, MSEC)
+#     # Use voltage and current to create a unique seed
+#     seed_value = brain.battery.voltage(MV) + brain.battery.current(CurrentUnits.AMP) * 100 + brain.timer.system_high_res()
+#     urandom.seed(int(seed_value))
+#     print("Random seed initialized.")
+
 def console_format(variable):
     """Formats a variable for printing with specified decimal precision."""
     if isinstance(variable, str):
@@ -77,9 +84,12 @@ forwardback = 0.0
 turning = 0.0
 leftspeed = 0.0
 rightspeed = 0.0
+#claw_state: int = 1
 is_claw_open = True #experimental
 
 slow_mode = False
+#Claw.set_timeout(1.3, SECONDS)
+#Claw.set_stopping(HOLD)
 Claw.set_velocity(70, PERCENT)
 arm_sensor.set_position(0, DEGREES)
 Arm.set_position(0, DEGREES)
@@ -107,12 +117,12 @@ def update_drive():
     if abs(fb_filtered) < DRIVE_DEADZONE:
         forwardback = 0
     else:
-        forwardback = math.copysign((2**abs(fb_filtered) - 1) * 100, fb_filtered)
+        forwardback = math.copysign((2**abs(fb_filtered) - 1) * 100, fb_filtered) #TODO: need update notebook
 
     if abs(turn_filtered) < DRIVE_DEADZONE:
         turning = 0
     else:
-        turning = ((3/4 * turn_filtered * abs(turn_filtered)) + (1/4 * turn_filtered)) * 100
+        turning = ((3/4 * turn_filtered * abs(turn_filtered)) + (1/4 * turn_filtered)) * 100 #TODO: need update notebook
 
     # Slow mode: scale inputs down for finer control
     if slow_mode:
@@ -274,7 +284,7 @@ drivetrain = SmartDrive(
     320, #width
     217, #length
     MM,
-    EXT_GEAR_RATIO,
+    EXT_GEAR_RATIO,  # TODO: verify with a 60 cm drive_for test; if it goes ~40 cm or ~90 cm, use 1 / GEAR_RATIO
 )
 drivetrain.set_stopping(BRAKE)
 drivetrain.set_turn_velocity(40, PERCENT)
@@ -287,6 +297,11 @@ _auton_start_ms = 0
 def auton_log(label):
     """Prints elapsed autonomous time in ms for quick delay debugging."""
     print("[{:>5d} ms] {}".format(brain.timer.time(MSEC) - _auton_start_ms, label))
+
+def stall_alert(label):
+    """Buzzes the controller and logs when a motion gives up because the robot is stuck."""
+    controller_1.rumble("--")
+    auton_log("STALL: " + label)
 
 def move_bot(cm, seconds, stop=True, heading=None):
     """Drives centimeter (negative is backward). Reduce seconds to make it faster.
@@ -302,14 +317,11 @@ def move_bot(cm, seconds, stop=True, heading=None):
 
     stop_mode = BRAKE if stop else COAST
     drivetrain.set_stopping(stop_mode)
-    LeftMotors.set_stopping(stop_mode)
-    RightMotors.set_stopping(stop_mode)
 
     target_deg = abs(cm) / WHEEL_CIRCUMFERENCE * 360 * MOTOR_REVS_PER_WHEEL_REV
     start_left = LeftMotors.position(DEGREES)
     start_right = RightMotors.position(DEGREES)
     start_time = brain.timer.time(MSEC)
-    timeout_ms = (seconds + 0.35) * 1000
 
     # Smoothly taper speed over the last 4 cm on stop=True moves (no SmartDrive settle lag)
     DECEL_DEG = 4.0 / WHEEL_CIRCUMFERENCE * 360 * MOTOR_REVS_PER_WHEEL_REV
@@ -324,7 +336,7 @@ def move_bot(cm, seconds, stop=True, heading=None):
         target_heading = heading % 360
         kP_steer = 2.0
         kD_steer = 6.0
-        prev_error = (target_heading - inertial_sensor.heading(DEGREES) + 540) % 360 - 180
+        prev_error = (target_heading - drivetrain.heading(DEGREES) + 540) % 360 - 180
 
     while True:
         now = brain.timer.time(MSEC)
@@ -336,10 +348,10 @@ def move_bot(cm, seconds, stop=True, heading=None):
         ) / 2
         remaining_deg = target_deg - traveled_deg
 
-        if remaining_deg <= 0 or elapsed > timeout_ms:
+        if remaining_deg <= 0:
             break
 
-        # Exit early if blocked against a goal/toggle instead of waiting for full timeout
+        # Exit early if blocked against a goal/toggle
         if abs(traveled_deg - last_progress_deg) >= 2.0:
             last_progress_deg = traveled_deg
             last_progress_at = now
@@ -352,30 +364,29 @@ def move_bot(cm, seconds, stop=True, heading=None):
 
         if heading is not None:
             base_pct = cur_pct if cm > 0 else -cur_pct
-            error = (target_heading - inertial_sensor.heading(DEGREES) + 540) % 360 - 180
+            error = (target_heading - drivetrain.heading(DEGREES) + 540) % 360 - 180
             derivative = error - prev_error
             prev_error = error
             steer = kP_steer * error + kD_steer * derivative
 
+            # SmartDrive has no per-side speed control, so arcs drive the motor groups directly
             left_pct = max(-100, min(100, base_pct + steer))
             right_pct = max(-100, min(100, base_pct - steer))
 
             LeftMotors.spin(FORWARD if left_pct >= 0 else REVERSE, abs(left_pct), PERCENT)
             RightMotors.spin(FORWARD if right_pct >= 0 else REVERSE, abs(right_pct), PERCENT)
         else:
-            LeftMotors.spin(direction, cur_pct, PERCENT)
-            RightMotors.spin(direction, cur_pct, PERCENT)
+            drivetrain.drive(direction, cur_pct, PERCENT)
 
         wait(10, MSEC)
 
     if stop:
-        LeftMotors.stop(BRAKE)
-        RightMotors.stop(BRAKE)
+        drivetrain.stop(BRAKE)
         _rolling_move = False
     else:
         _rolling_move = True
 
-def turn_to(heading_deg, timeout=1.0, stop=True, forward_pct=0):
+def turn_to(heading_deg, stop=True, forward_pct=0):
     """PD turn to an absolute heading in degrees (0 = forward at auton start; positive = right).
     Mirrored automatically for the right auton side.
     Set stop=False (and optional forward_pct) for a rolling arc turn in COAST mode."""
@@ -385,35 +396,43 @@ def turn_to(heading_deg, timeout=1.0, stop=True, forward_pct=0):
 
     target = heading_deg % 360
 
-    kP = 0.26          # turning strength
-    kD = 1.05          # damping / braking
-    MAX_VOLTS = 8.0    # cap turn speed
-    MIN_VOLTS = 2.0    # lower min voltage prevents hunting past +/-2 deg tolerance
+    # Velocity (PERCENT) control: the motor's internal PID adds power as needed, so small
+    # commands still move the robot instead of stalling against friction like low VOLT did.
+    # Gains converted from the old volt tuning (12 V = 100%); retune on the robot.
+    kP = 1           # turning strength (% per degree)
+    kD = 3          # damping / braking
+    MAX_PCT = 80.0     # cap turn speed (was 8 V)
+    MIN_PCT = 5.0      # minimum speed when stopped short of the target
     TOLERANCE = 2.0    # degrees
     SETTLE_MS = 20     # brief settle inside tolerance
 
-    stop_mode = BRAKE if stop else COAST
-    LeftMotors.set_stopping(stop_mode)
-    RightMotors.set_stopping(stop_mode)
+    # Stall exit: give up if heading barely changes while power is applied (blocked robot)
+    STALL_DEG = 0.5
+    STALL_MS = 150
+    STALL_GRACE_MS = 200
 
-    prev_error = (target - inertial_sensor.heading(DEGREES) + 540) % 360 - 180
+    stop_mode = BRAKE if stop else COAST
+    drivetrain.set_stopping(stop_mode)
+
+    prev_error = (target - drivetrain.heading(DEGREES) + 540) % 360 - 180
     settled_at = None
     start_time = brain.timer.time(MSEC)
+    last_progress_heading = drivetrain.heading(DEGREES)
+    last_progress_at = start_time
 
     while True:
         now = brain.timer.time(MSEC)
-        if now - start_time > timeout * 1000:
-            break
+        current_heading = drivetrain.heading(DEGREES)
 
-        error = (target - inertial_sensor.heading(DEGREES) + 540) % 360 - 180
+        error = (target - current_heading + 540) % 360 - 180
         derivative = error - prev_error
         prev_error = error
 
         if abs(error) <= TOLERANCE:
             if not stop:
                 break
-            LeftMotors.stop(BRAKE)
-            RightMotors.stop(BRAKE)
+            drivetrain.stop(BRAKE)
+            last_progress_at = now  # not pushing, so not stalled
             if abs(derivative) < 0.35:
                 if settled_at is None:
                     settled_at = now
@@ -421,33 +440,40 @@ def turn_to(heading_deg, timeout=1.0, stop=True, forward_pct=0):
                     break
         else:
             settled_at = None
+
+            moved = abs((current_heading - last_progress_heading + 540) % 360 - 180)
+            if moved >= STALL_DEG:
+                last_progress_heading = current_heading
+                last_progress_at = now
+            elif now - start_time > STALL_GRACE_MS and now - last_progress_at >= STALL_MS:
+                stall_alert("turn_to({}) stuck at {:.1f} deg".format(heading_deg, current_heading))
+                break
+
             output = kP * error + kD * derivative
-            if abs(output) < MIN_VOLTS and abs(derivative) < 0.25:
-                output = math.copysign(MIN_VOLTS, error)
-            output = max(-MAX_VOLTS, min(MAX_VOLTS, output))
+            if abs(output) < MIN_PCT and abs(derivative) < 0.25:
+                output = math.copysign(MIN_PCT, error)
+            output = max(-MAX_PCT, min(MAX_PCT, output))
 
             if forward_pct != 0:
-                base_volts = (forward_pct / 100.0) * 12.0
-                left_v = max(-12.0, min(12.0, base_volts + output))
-                right_v = max(-12.0, min(12.0, base_volts - output))
-                LeftMotors.spin(FORWARD, left_v, VOLT)
-                RightMotors.spin(FORWARD, right_v, VOLT)
+                # SmartDrive has no per-side speed control, so arc turns drive the motor groups directly
+                left_pct = max(-100.0, min(100.0, forward_pct + output))
+                right_pct = max(-100.0, min(100.0, forward_pct - output))
+                LeftMotors.spin(FORWARD if left_pct >= 0 else REVERSE, abs(left_pct), PERCENT)
+                RightMotors.spin(FORWARD if right_pct >= 0 else REVERSE, abs(right_pct), PERCENT)
             else:
-                LeftMotors.spin(FORWARD, output, VOLT)
-                RightMotors.spin(REVERSE, output, VOLT)
+                drivetrain.turn(RIGHT if output > 0 else LEFT, abs(output), PERCENT)
 
         wait(10, MSEC)
 
     if stop:
-        LeftMotors.stop(BRAKE)
-        RightMotors.stop(BRAKE)
+        drivetrain.stop(BRAKE)
         _rolling_move = False
     else:
         _rolling_move = True
 
-def control_arm(raise_pct, velocity=60, timeout=None, wait_done=True):
+def control_arm(raise_pct, velocity=60, wait_done=True):
     """Moves the arm to raise_pct percent of its maximum height (405 degrees).
-    Automatically estimates timeout and exits early if against a hardstop.
+    Exits early if against a hardstop.
     Set wait_done=False to overlap arm motion with driving/turning."""
     goal_rotation = (raise_pct / 100) * 405
     current_pos = Arm.position(DEGREES)
@@ -456,11 +482,6 @@ def control_arm(raise_pct, velocity=60, timeout=None, wait_done=True):
     if delta_deg <= 2.0:
         return
 
-    if timeout is None:
-        est_sec = delta_deg / max(10.0, 6.0 * velocity)  # 36:1 motor = 600 deg/s at 100%
-        timeout = max(0.35, est_sec + 0.25)
-
-    Arm.set_timeout(timeout, SECONDS)
     Arm.spin_to_position(goal_rotation, DEGREES, velocity, PERCENT, wait=False)
 
     if not wait_done:
@@ -474,14 +495,14 @@ def control_arm(raise_pct, velocity=60, timeout=None, wait_done=True):
         now = brain.timer.time(MSEC)
         pos = Arm.position(DEGREES)
 
-        if abs(goal_rotation - pos) <= 3.0 or now - start_time >= timeout * 1000:
+        if abs(goal_rotation - pos) <= 3.0:
             break
 
         if abs(pos - last_pos) >= 1.5:
             last_pos = pos
             last_progress_at = now
         elif now - start_time > 120 and now - last_progress_at >= 100:
-            break  # hardstop / stall exit instead of waiting full timeout
+            break  # hardstop / stall exit
 
         wait(10, MSEC)
 
@@ -503,6 +524,7 @@ def controller_b_pressed_callback():
 
 def controller_down_pressed_callback(): #workaround for firmware bug where motors lock up after program termination
     Arm.set_stopping(BRAKE)
+    #TODO: use brain.program_stop()
 
 # --- Driver Control (Main Loop) ---
 
@@ -520,6 +542,40 @@ def driver_control():
         update_claw()
         update_arm()
 
+        # --- DEBUG ---
+        #oldRotation = "0" #debug
+        #oldClaw = "0" #debug
+
+        # newRotation = str(claw_sensor.position(DEGREES)) #debug
+        # if (oldRotation != newRotation):
+
+        #     controller_1.screen.clear_row(1)
+        #     controller_1.screen.set_cursor(1,1)
+        #     controller_1.screen.print(newRotation)
+
+        #     controller_1.screen.clear_row(2)
+        #     controller_1.screen.set_cursor(2,1)
+        #     controller_1.screen.print(claw_sensor.position(DEGREES))
+        #     #print(str(arm_sensor.position(DEGREES)) + " " + str(newRotation))
+
+        # oldRotation = str(claw_sensor.position(DEGREES))
+
+
+        # newClaw = str(claw_sensor.position(DEGREES)) #debug
+        # if (oldClaw != newClaw):
+        #     brain.screen.clear_row(1)
+        #     brain.screen.set_cursor(1,1)
+        #     brain.screen.print(newClaw)
+
+        #     controller_1.screen.clear_row(1)
+        #     controller_1.screen.set_cursor(1,1)
+        #     controller_1.screen.print(newClaw)
+        # oldClaw = str(claw_sensor.position(DEGREES)) #debug
+
+        #print(Claw.current(CurrentUnits.AMP))
+
+        # --- END DEBUG ---
+
         LeftMotors.set_velocity(leftspeed, PERCENT)
         RightMotors.set_velocity(rightspeed, PERCENT)
         
@@ -531,17 +587,44 @@ def driver_control():
 
 # --- Setup and Main Execution ---
 
+# Set random seed once
+#initialize_random_seed()
+
+# Clear console output buffer before starting main loop
 print("\033[2J")
 wait(200, MSEC)
 
 # --- Event Binding ---
+# controller_1.axis4.changed(controller_axis_changed_callback)
+# controller_1.axis3.changed(controller_axis_changed_callback)
+#controller_1.buttonA.pressed(controller_a_pressed_callback)
 controller_1.buttonB.pressed(controller_b_pressed_callback)
+#controller_1.buttonX.pressed(controller_x_pressed_callback)
 controller_1.buttonDown.pressed(controller_down_pressed_callback)
 controller_1.buttonLeft.pressed(controller_left_pressed_callback)
 controller_1.buttonRight.pressed(controller_right_pressed_callback)
 
+# idk what this does, came with the template
 wait(200, MSEC)
 print("\033[2J")
+
+def PD_controller_test():
+    turn_to(-90)    
+    auton_log("Turn 1")
+    wait(0.2, SECONDS)
+    turn_to(90)
+    auton_log("Turn 2")
+    wait(0.2, SECONDS)
+    turn_to(-60)
+    auton_log("Turn 3")
+    wait(0.2, SECONDS)
+    turn_to(60)
+    auton_log("Turn 4")
+    wait(0.2, SECONDS)
+    turn_to(30)
+    auton_log("Turn 5")
+    wait(0.2, SECONDS)
+    turn_to(-30)
 
 # --- Main autonomous routine ---
 def autonomous(): 
@@ -551,43 +634,47 @@ def autonomous():
     drivetrain.set_heading(0, DEGREES) #calibrate
     _auton_start_ms = brain.timer.time(MSEC)
 
+    # move_bot(cm, seconds): speed = distance / time (max 70 cm/s)
+
+    # move_bot(20,5)
+   
     #Free toggle mechanism (initially tied down by rubber bands for space)
-    control_arm(8, 30)
-    move_bot(18, 0.3)
-    control_arm(45, 70)
-    control_arm(5, 80) 
-    auton_log("freed toggle")
+    # control_arm(8, 30)
+    # move_bot(18, 0.3)
+    # control_arm(45, 70)
+    # control_arm(5, 80) 
+    # auton_log("freed toggle")
 
-    #Do toggle
-    move_bot(-8.4, 0.2)
-    control_arm(17.5, 27) # Lift 1st toggle
-    control_arm(10, 50)   # set low
-    move_bot(-2.65, 0.15)
-    control_arm(25, 27)   # second toggle (combined 20->25 into one smooth lift)
-    move_bot(5.1, 0.43)
-    auton_log("done toggles")
+    # #Do toggle
+    # move_bot(-9.4, 0.2)
+    # control_arm(17.5, 27) # Lift 1st toggle
+    # control_arm(10, 50)   # set low
+    # move_bot(-2.65, 0.15)
+    # control_arm(25, 27)   # second toggle (combined 20->25 into one smooth lift)
+    # move_bot(5.1, 0.43)
+    # auton_log("done toggles")
 
-    turn_to(-60) # Turn to 1st goal
-    move_bot(49, 1.5)
-    move_bot(-5, 0.3)
-    control_arm(4, 35) #Set pin in goal
-    Claw.spin(FORWARD, 100, PERCENT) # Open Claw
-    wait(0.08, SECONDS)
-    move_bot(-22, 0.4)
-    Claw.stop()
-    auton_log("scored 1st goal")
+    # turn_to(-60) # Turn to 1st goal
+    # move_bot(49, 1.5)
+    # move_bot(-5, 0.3)
+    # control_arm(4, 35) #Set pin in goal
+    # Claw.spin(FORWARD, 100, PERCENT) # Open Claw
+    # wait(0.08, SECONDS)
+    # move_bot(-22, 0.4)
+    # Claw.stop()
+    # auton_log("scored 1st goal")
 
-    control_arm(0, 35, wait_done=False) # lower arm while turning
-    turn_to(-28)
-    Claw.spin(REVERSE, 100, PERCENT)
-    move_bot(36, 0.7, stop=False)
-    move_bot(30, 1.5, heading=-32)  # smoothly curve to -35 deg while rolling, then brake
-    wait(0.1, SECONDS)
-    Claw.stop()
-    control_arm(30, 35, wait_done=False)
-    move_bot(30, 2, heading=-180)  # smoothly curve to -170 deg while rolling, then brake
-    auton_log("auton complete")
+    # control_arm(0, 35, wait_done=False) # lower arm while turning
+    # turn_to(-28)
+    # Claw.spin(REVERSE, 100, PERCENT)
+    # move_bot(36, 0.7, stop=False)
+    # move_bot(30, 1.5, heading=-32)  # smoothly curve to -35 deg while rolling, then brake
+    # wait(0.1, SECONDS)
+    # Claw.stop()
+    # control_arm(30, 35, wait_done=False)
+    # move_bot(30, 2, heading=-180)  # smoothly curve to -170 deg while rolling, then brake
 
+# Clear console output buffer before starting main loop
 print("\033[2J")
 wait(200, MSEC)
 
