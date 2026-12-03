@@ -323,7 +323,7 @@ def move_bot(cm, seconds, stop=True, heading=None):
     start_right = RightMotors.position(DEGREES)
     start_time = brain.timer.time(MSEC)
 
-    # Smoothly taper speed over the last 4 cm on stop=True moves (no SmartDrive settle lag)
+    # Smoothly taper speed over the last 4 cm on stop=True moves 
     DECEL_DEG = 4.0 / WHEEL_CIRCUMFERENCE * 360 * MOTOR_REVS_PER_WHEEL_REV
     MIN_STOP_PCT = 14.0
 
@@ -356,6 +356,8 @@ def move_bot(cm, seconds, stop=True, heading=None):
             last_progress_deg = traveled_deg
             last_progress_at = now
         elif stop and elapsed > 200 and now - last_progress_at >= 140:
+            stall_alert("move_bot({}) stuck, {:.1f} cm short".format(
+                cm, remaining_deg / (360 * MOTOR_REVS_PER_WHEEL_REV) * WHEEL_CIRCUMFERENCE))
             break
 
         cur_pct = speed_pct
@@ -386,12 +388,12 @@ def move_bot(cm, seconds, stop=True, heading=None):
     else:
         _rolling_move = True
 
-def turn_to(heading_deg, stop=True, forward_pct=0):
+def turn_to(heading_deg, stop=True):
     """PD turn to an absolute heading in degrees (0 = forward at auton start; positive = right).
-    Mirrored automatically for the right auton side.
-    Set stop=False (and optional forward_pct) for a rolling arc turn in COAST mode."""
+    Set stop=False to finish without braking (COAST) so the next move starts without a full stop.
+    For curved paths, use move_bot(cm, seconds, heading=...) instead."""
     global _rolling_move
-    if auton_side == "right":
+    if auton_side == "right": #flip for right auton
         heading_deg = -heading_deg
 
     target = heading_deg % 360
@@ -454,14 +456,7 @@ def turn_to(heading_deg, stop=True, forward_pct=0):
                 output = math.copysign(MIN_PCT, error)
             output = max(-MAX_PCT, min(MAX_PCT, output))
 
-            if forward_pct != 0:
-                # SmartDrive has no per-side speed control, so arc turns drive the motor groups directly
-                left_pct = max(-100.0, min(100.0, forward_pct + output))
-                right_pct = max(-100.0, min(100.0, forward_pct - output))
-                LeftMotors.spin(FORWARD if left_pct >= 0 else REVERSE, abs(left_pct), PERCENT)
-                RightMotors.spin(FORWARD if right_pct >= 0 else REVERSE, abs(right_pct), PERCENT)
-            else:
-                drivetrain.turn(RIGHT if output > 0 else LEFT, abs(output), PERCENT)
+            drivetrain.turn(RIGHT if output > 0 else LEFT, abs(output), PERCENT)
 
         wait(10, MSEC)
 
@@ -498,11 +493,12 @@ def control_arm(raise_pct, velocity=60, wait_done=True):
         if abs(goal_rotation - pos) <= 3.0:
             break
 
-        if abs(pos - last_pos) >= 1.5:
-            last_pos = pos
-            last_progress_at = now
-        elif now - start_time > 120 and now - last_progress_at >= 100:
-            break  # hardstop / stall exit
+        # if abs(pos - last_pos) >= 1.5:
+        #     last_pos = pos
+        #     last_progress_at = now
+        # elif now - start_time > 120 and now - last_progress_at >= 100:
+        #     stall_alert("control_arm({}) stuck at {:.0f}%".format(raise_pct, pos / 405 * 100))
+        #     break  # hardstop / stall exit
 
         wait(10, MSEC)
 
@@ -636,27 +632,27 @@ def autonomous():
 
     #move_bot(cm, seconds): speed = distance / time (max 70 cm/s)
 
- #   move_bot(20,5)
+ #   move_bot(20,5) #testing
    
     #Free toggle mechanism (initially tied down by rubber bands for space)
-    control_arm(8, 30)
+    control_arm(8, 30) #to avoid pin dragging on floor
     move_bot(18, 0.3)
-    control_arm(45, 70)
-    control_arm(5, 80) 
+    control_arm(50, 80)
+    control_arm(5, 30) 
     auton_log("freed toggle")
 
     #Do toggle
     move_bot(-9.4, 0.2)
-    control_arm(25, 40)
+    control_arm(20, 40)
     control_arm(10, 50)   
-    move_bot(-2.65, 0.15)
-    control_arm(25, 40)  
+    move_bot(-3, 0.15)
+    control_arm(20, 40)  
     move_bot(5.1, 0.43)
     auton_log("done toggles")
 
     turn_to(-60) # Turn to 1st goal
     move_bot(49, 1.5)
-    move_bot(-4, 0.3)
+    move_bot(-4, 0.2)
     control_arm(4, 35) #Set pin in goal
     Claw.spin(FORWARD, 100, PERCENT) 
     wait(0.5, SECONDS) #wait for pin to stabilize in goal
@@ -667,12 +663,64 @@ def autonomous():
     control_arm(0, 35, wait_done=False) # lower arm while turning
     turn_to(-28)
     Claw.spin(REVERSE, 100, PERCENT)
-    move_bot(36, 0.7, stop=False)
-    move_bot(30, 1.5, heading=-32)  # PROBABLY BROKEN
+    move_bot(45, 0.9, stop=False)
+    move_bot(16, 0.35, heading=-40)  # PROBABLY BROKEN
     wait(0.1, SECONDS)
     Claw.stop()
     control_arm(30, 35, wait_done=False)
-    move_bot(30, 2, heading=-180)  # PROBABLY BROKEN
+    move_bot(30, 2, heading=-190)  # PROBABLY BROKEN
+    auton_log("Turn to Goal 2")
+
+# --- Overheat Warning ---
+# V5 motors start cutting power around 55 C, so warn a bit before that.
+OVERHEAT_WARN_C = 50   # warn at or above this
+OVERHEAT_CLEAR_C = 45  # stop warning once it cools below this (prevents flicker)
+OVERHEAT_ROW = 3       # controller screen row (rows 1-2 are used by side selector / slow mode)
+
+MONITORED_MOTORS = [
+    ("ArmA", Arm_motor_a),
+    ("ArmB", Arm_motor_b),
+    ("Claw", Claw),
+    ("RightA", RightMotors_motor_a),
+    ("RightB", RightMotors_motor_b),
+    ("LeftA", LeftMotors_motor_a),
+    ("LeftB", LeftMotors_motor_b),
+]
+
+def overheat_monitor():
+    """Background loop: buzzes (three short) and shows the hottest motor on the controller."""
+    hot = set()
+    shown = ""
+    while True:
+        hottest_name = None
+        hottest_temp = 0
+        for name, motor in MONITORED_MOTORS:
+            if not motor.installed():
+                continue
+            temp = motor.temperature(TemperatureUnits.CELSIUS)
+            if temp >= OVERHEAT_WARN_C and name not in hot:
+                hot.add(name)
+                controller_1.rumble("...")
+                print("OVERHEAT: {} at {:.0f} C".format(name, temp))
+            elif temp < OVERHEAT_CLEAR_C and name in hot:
+                hot.discard(name)
+                print("cooled: {} at {:.0f} C".format(name, temp))
+            if name in hot and temp > hottest_temp:
+                hottest_name = name
+                hottest_temp = temp
+
+        text = "HOT {} {:.0f}C".format(hottest_name, hottest_temp) if hottest_name else ""
+        # Redraw every loop while hot, since other code may clear the controller screen
+        if text or text != shown:
+            controller_1.screen.clear_row(OVERHEAT_ROW)
+            if text:
+                controller_1.screen.set_cursor(OVERHEAT_ROW, 1)
+                controller_1.screen.print(text)
+            shown = text
+
+        wait(1, SECONDS)
+
+overheat_thread = Thread(overheat_monitor)
 
 # Clear console output buffer before starting main loop
 print("\033[2J")
