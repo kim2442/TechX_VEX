@@ -634,45 +634,45 @@ def autonomous():
     drivetrain.set_heading(0, DEGREES) #calibrate
     _auton_start_ms = brain.timer.time(MSEC)
 
-    # move_bot(cm, seconds): speed = distance / time (max 70 cm/s)
+    #move_bot(cm, seconds): speed = distance / time (max 70 cm/s)
 
-    # move_bot(20,5)
+ #   move_bot(20,5)
    
     #Free toggle mechanism (initially tied down by rubber bands for space)
-    # control_arm(8, 30)
-    # move_bot(18, 0.3)
-    # control_arm(45, 70)
-    # control_arm(5, 80) 
-    # auton_log("freed toggle")
+    control_arm(8, 30)
+    move_bot(18, 0.3)
+    control_arm(45, 70)
+    control_arm(5, 80) 
+    auton_log("freed toggle")
 
-    # #Do toggle
-    # move_bot(-9.4, 0.2)
-    # control_arm(17.5, 27) # Lift 1st toggle
-    # control_arm(10, 50)   # set low
-    # move_bot(-2.65, 0.15)
-    # control_arm(25, 27)   # second toggle (combined 20->25 into one smooth lift)
-    # move_bot(5.1, 0.43)
-    # auton_log("done toggles")
+    #Do toggle
+    move_bot(-9.4, 0.2)
+    control_arm(25, 40)
+    control_arm(10, 50)   
+    move_bot(-2.65, 0.15)
+    control_arm(25, 40)  
+    move_bot(5.1, 0.43)
+    auton_log("done toggles")
 
-    # turn_to(-60) # Turn to 1st goal
-    # move_bot(49, 1.5)
-    # move_bot(-5, 0.3)
-    # control_arm(4, 35) #Set pin in goal
-    # Claw.spin(FORWARD, 100, PERCENT) # Open Claw
-    # wait(0.08, SECONDS)
-    # move_bot(-22, 0.4)
-    # Claw.stop()
-    # auton_log("scored 1st goal")
+    turn_to(-60) # Turn to 1st goal
+    move_bot(49, 1.5)
+    move_bot(-4, 0.3)
+    control_arm(4, 35) #Set pin in goal
+    Claw.spin(FORWARD, 100, PERCENT) 
+    wait(0.5, SECONDS) #wait for pin to stabilize in goal
+    move_bot(-22, 0.4)
+    Claw.stop()
+    auton_log("scored 1st goal")
 
-    # control_arm(0, 35, wait_done=False) # lower arm while turning
-    # turn_to(-28)
-    # Claw.spin(REVERSE, 100, PERCENT)
-    # move_bot(36, 0.7, stop=False)
-    # move_bot(30, 1.5, heading=-32)  # smoothly curve to -35 deg while rolling, then brake
-    # wait(0.1, SECONDS)
-    # Claw.stop()
-    # control_arm(30, 35, wait_done=False)
-    # move_bot(30, 2, heading=-180)  # smoothly curve to -170 deg while rolling, then brake
+    control_arm(0, 35, wait_done=False) # lower arm while turning
+    turn_to(-28)
+    Claw.spin(REVERSE, 100, PERCENT)
+    move_bot(36, 0.7, stop=False)
+    move_bot(30, 1.5, heading=-32)  # PROBABLY BROKEN
+    wait(0.1, SECONDS)
+    Claw.stop()
+    control_arm(30, 35, wait_done=False)
+    move_bot(30, 2, heading=-180)  # PROBABLY BROKEN
 
 # Clear console output buffer before starting main loop
 print("\033[2J")
