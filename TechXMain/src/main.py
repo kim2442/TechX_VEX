@@ -276,7 +276,7 @@ WHEEL_CIRCUMFERENCE = WHEEL_DIAMETER * math.pi
 EXT_GEAR_RATIO = 48 / 72 
 MOTOR_REVS_PER_WHEEL_REV = 72 / 48  # 48t (motor) driving 72t (wheel) = 1.5 motor revs per wheel rev
 MAX_CMPS = (200 / 60) * WHEEL_CIRCUMFERENCE / MOTOR_REVS_PER_WHEEL_REV  # ~72.6 cm/s at 100% (green 200 RPM cartridges)
-MIN_DRIVE_PCT = 4  # slowest move_bot speed (~3 cm/s); raise if slow moves stall or creep
+MIN_DRIVE_PCT = 12  # slowest move_bot speed (~3 cm/s); raise if slow moves stall or creep
 
 drivetrain = SmartDrive(
     LeftMotors, RightMotors, inertial_sensor,
@@ -389,7 +389,7 @@ def turn_to(heading_deg, stop=True):
     kP = 1           # turning strength (% per degree)
     kD = 3          # damping / braking
     MAX_PCT = 80.0     # cap turn speed (was 8 V)
-    MIN_PCT = 5.0      # minimum speed when stopped short of the target
+    MIN_PCT = 10.0      # minimum speed when stopped short of the target
     TOLERANCE = 2.0    # degrees
     SETTLE_MS = 20     # brief settle inside tolerance
 
@@ -437,7 +437,7 @@ def turn_to(heading_deg, stop=True):
                 break
 
             output = kP * error + kD * derivative
-            if abs(output) < MIN_PCT and abs(derivative) < 0.25:
+            if abs(output) < MIN_PCT and abs(derivative) < 0.08:
                 output = math.copysign(MIN_PCT, error)
             output = max(-MAX_PCT, min(MAX_PCT, output))
 
@@ -620,41 +620,44 @@ def autonomous():
  #   move_bot(20,5) #testing
    
     #Free toggle mechanism (initially tied down by rubber bands for space)
-    control_arm(8, 30) #to avoid pin dragging on floor
     move_bot(18, 0.3)
-    control_arm(50, 80)
-    control_arm(5, 30) 
+    control_arm(50, 80) #raise arm to free toggle
+     # Small delay for stability
+    control_arm(0, 60) 
+    wait(0.5, SECONDS)
     auton_log("freed toggle")
 
     #Do toggle
-    move_bot(-9.4, 0.2)
-    control_arm(20, 40)
-    control_arm(10, 50)   
-    move_bot(-3, 0.15)
-    control_arm(20, 40)  
-    move_bot(5.1, 0.43)
+    move_bot(-16.4, 0.15) #move back to toggle
+    control_arm(45, 80)  
+    move_bot(2.1, 0.2)
     auton_log("done toggles")
+    control_arm(25, 55) 
 
     turn_to(-60) # Turn to 1st goal
-    move_bot(49, 1.5)
-    move_bot(-4, 0.2)
+    move_bot(45, 1)
+    move_bot(-4, 0.1)
+    wait(0.1, SECONDS) # Small delay for stability
     control_arm(4, 35) #Set pin in goal
     Claw.spin(FORWARD, 100, PERCENT) 
-    wait(0.5, SECONDS) #wait for pin to stabilize in goal
-    move_bot(-22, 0.4)
+    wait(0.2, SECONDS) #wait for pin to stabilize in goal
+    move_bot(-22, 0.36)
     Claw.stop()
     auton_log("scored 1st goal")
 
     control_arm(0, 35, wait_done=False) # lower arm while turning
-    turn_to(-28)
+    turn_to(-22)
     Claw.spin(REVERSE, 100, PERCENT)
-    move_bot(45, 0.9, stop=False)
-    move_bot(16, 0.35, stop=True, LeftPercent=80, RightPercent=100)  # PROBABLY BROKEN   wait(0.1, SECONDS)
+    move_bot(42, 1, stop=False, LeftPercent=87, RightPercent=95)
+    wait(1, SECONDS) #wait for pin to stabilize in goal
     Claw.stop()
     control_arm(30, 35, wait_done=False)
-    move_bot(30, 2)  # PROBABLY BROKEN
-    turn_to(-190)
+    turn_to(-185)
     auton_log("Turn to Goal 2")
+    move_bot(30, 1)
+    move_bot(-4, 0.1)
+    control_arm(20, 35, wait_done=False)
+    Claw.spin(FORWARD, 100, PERCENT)
 
 # --- Overheat Warning ---
 # V5 motors start cutting power around 55 C, so warn a bit before that.
