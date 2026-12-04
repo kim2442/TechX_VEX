@@ -303,7 +303,7 @@ def stall_alert(label):
     controller_1.rumble("--")
     auton_log("STALL: " + label)
 
-def move_bot(cm, seconds, stop=True, heading=None):
+def move_bot(cm, seconds, stop=True, LeftPercent=100, RightPercent=100):
     """Drives centimeter (negative is backward). Reduce seconds to make it faster.
     stop=False uses COAST mode and keeps driving at speed when the distance is reached.
     heading (optional, degrees) smoothly arcs toward an absolute heading while driving
@@ -317,6 +317,8 @@ def move_bot(cm, seconds, stop=True, heading=None):
 
     stop_mode = BRAKE if stop else COAST
     drivetrain.set_stopping(stop_mode)
+    LeftMotors.set_stopping(stop_mode)
+    RightMotors.set_stopping(stop_mode)
 
     target_deg = abs(cm) / WHEEL_CIRCUMFERENCE * 360 * MOTOR_REVS_PER_WHEEL_REV
     start_left = LeftMotors.position(DEGREES)
@@ -329,14 +331,6 @@ def move_bot(cm, seconds, stop=True, heading=None):
 
     last_progress_deg = 0.0
     last_progress_at = start_time
-
-    if heading is not None:
-        if auton_side == "right":
-            heading = -heading
-        target_heading = heading % 360
-        kP_steer = 2.0
-        kD_steer = 6.0
-        prev_error = (target_heading - drivetrain.heading(DEGREES) + 540) % 360 - 180
 
     while True:
         now = brain.timer.time(MSEC)
@@ -363,27 +357,15 @@ def move_bot(cm, seconds, stop=True, heading=None):
         cur_pct = speed_pct
         if stop and remaining_deg < DECEL_DEG and speed_pct > MIN_STOP_PCT:
             cur_pct = MIN_STOP_PCT + (speed_pct - MIN_STOP_PCT) * (remaining_deg / DECEL_DEG)
-
-        if heading is not None:
-            base_pct = cur_pct if cm > 0 else -cur_pct
-            error = (target_heading - drivetrain.heading(DEGREES) + 540) % 360 - 180
-            derivative = error - prev_error
-            prev_error = error
-            steer = kP_steer * error + kD_steer * derivative
-
-            # SmartDrive has no per-side speed control, so arcs drive the motor groups directly
-            left_pct = max(-100, min(100, base_pct + steer))
-            right_pct = max(-100, min(100, base_pct - steer))
-
-            LeftMotors.spin(FORWARD if left_pct >= 0 else REVERSE, abs(left_pct), PERCENT)
-            RightMotors.spin(FORWARD if right_pct >= 0 else REVERSE, abs(right_pct), PERCENT)
-        else:
-            drivetrain.drive(direction, cur_pct, PERCENT)
+            LeftMotors.spin(direction, cur_pct * (LeftPercent / 100.0), PERCENT)
+            RightMotors.spin(direction, cur_pct * (RightPercent / 100.0), PERCENT)
 
         wait(10, MSEC)
 
     if stop:
         drivetrain.stop(BRAKE)
+        LeftMotors.stop(BRAKE)
+        RightMotors.stop(BRAKE)
         _rolling_move = False
     else:
         _rolling_move = True
@@ -664,11 +646,11 @@ def autonomous():
     turn_to(-28)
     Claw.spin(REVERSE, 100, PERCENT)
     move_bot(45, 0.9, stop=False)
-    move_bot(16, 0.35, heading=-40)  # PROBABLY BROKEN
-    wait(0.1, SECONDS)
+    move_bot(16, 0.35, stop=True, LeftPercent=80, RightPercent=100)  # PROBABLY BROKEN   wait(0.1, SECONDS)
     Claw.stop()
     control_arm(30, 35, wait_done=False)
-    move_bot(30, 2, heading=-190)  # PROBABLY BROKEN
+    move_bot(30, 2)  # PROBABLY BROKEN
+    turn_to(-190)
     auton_log("Turn to Goal 2")
 
 # --- Overheat Warning ---
