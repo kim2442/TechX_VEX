@@ -357,9 +357,12 @@ def move_bot(cm, seconds, stop=True, LeftPercent=100, RightPercent=100):
         cur_pct = speed_pct
         if stop and remaining_deg < DECEL_DEG and speed_pct > MIN_STOP_PCT:
             cur_pct = MIN_STOP_PCT + (speed_pct - MIN_STOP_PCT) * (remaining_deg / DECEL_DEG)
-            LeftMotors.spin(direction, cur_pct * (LeftPercent / 100.0), PERCENT)
-            RightMotors.spin(direction, cur_pct * (RightPercent / 100.0), PERCENT)
 
+        left_pct = max(0.0, min(100.0, cur_pct * (LeftPercent / 100.0)))
+        right_pct = max(0.0, min(100.0, cur_pct * (RightPercent / 100.0)))
+
+        LeftMotors.spin(direction, left_pct, PERCENT)
+        RightMotors.spin(direction, right_pct, PERCENT)
         wait(10, MSEC)
 
     if stop:
