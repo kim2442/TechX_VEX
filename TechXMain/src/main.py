@@ -620,25 +620,25 @@ def autonomous():
  #   move_bot(20,5) #testing
    
     #Free toggle mechanism (initially tied down by rubber bands for space)
+    control_arm(10, 80)
     move_bot(18, 0.3)
-    control_arm(50, 80) #raise arm to free toggle
+    control_arm(35, 100) #raise arm to free toggle
      # Small delay for stability
     control_arm(0, 60) 
-    wait(0.5, SECONDS)
     auton_log("freed toggle")
 
     #Do toggle
     move_bot(-16.4, 0.15) #move back to toggle
-    control_arm(45, 80)  
+    control_arm(50, 80)  
     move_bot(2.1, 0.2)
     auton_log("done toggles")
     control_arm(25, 55) 
 
     turn_to(-60) # Turn to 1st goal
-    move_bot(45, 1)
-    move_bot(-4, 0.1)
+    move_bot(46, 1)
+    move_bot(-4.3, 0.13)
     wait(0.1, SECONDS) # Small delay for stability
-    control_arm(4, 35) #Set pin in goal
+    control_arm(0, 35) #Set pin in goal
     Claw.spin(FORWARD, 100, PERCENT) 
     wait(0.2, SECONDS) #wait for pin to stabilize in goal
     move_bot(-22, 0.36)
@@ -648,16 +648,20 @@ def autonomous():
     control_arm(0, 35, wait_done=False) # lower arm while turning
     turn_to(-22)
     Claw.spin(REVERSE, 100, PERCENT)
-    move_bot(42, 1, stop=False, LeftPercent=87, RightPercent=95)
+    move_bot(40, 0.6, stop=False, LeftPercent=85, RightPercent=97)
+    move_bot(8.3, 0.23, stop=False, LeftPercent=88, RightPercent=96)
     wait(1, SECONDS) #wait for pin to stabilize in goal
     Claw.stop()
     control_arm(30, 35, wait_done=False)
-    turn_to(-185)
+    turn_to(-170)
     auton_log("Turn to Goal 2")
     move_bot(30, 1)
     move_bot(-4, 0.1)
-    control_arm(20, 35, wait_done=False)
+    control_arm(12, 35, wait_done=False)
     Claw.spin(FORWARD, 100, PERCENT)
+    wait(0.5, SECONDS) #wait for pin to stabilize in goal
+    move_bot(-10, 0.25)
+    Claw.stop()
 
 # --- Overheat Warning ---
 # V5 motors start cutting power around 55 C, so warn a bit before that.
