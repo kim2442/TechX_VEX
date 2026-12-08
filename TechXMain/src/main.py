@@ -287,7 +287,7 @@ drivetrain = SmartDrive(
     EXT_GEAR_RATIO,  # TODO: verify with a 60 cm drive_for test; if it goes ~40 cm or ~90 cm, use 1 / GEAR_RATIO
 )
 drivetrain.set_stopping(BRAKE)
-drivetrain.set_turn_velocity(40, PERCENT)
+drivetrain.set_turn_velocity(70, PERCENT)
 drivetrain.set_turn_threshold(1.5)  # degrees; default is 1
 drivetrain.set_turn_constant(1.0)   # turn kp (0.1 - 4.0); raise if turns stop short, lower if they overshoot
 
@@ -621,46 +621,45 @@ def autonomous():
    
     #Free toggle mechanism (initially tied down by rubber bands for space)
     control_arm(10, 80)
-    move_bot(18, 0.3)
+    move_bot(18, 0.28)
     control_arm(45, 100) #raise arm to free toggle
      # Small delay for stability
-    control_arm(20, 60) 
+    control_arm(5, 60) 
     auton_log("freed toggle")
 
     #Do toggle
-    move_bot(-16.4, 0.15) #move back to toggle
+    move_bot(-13, 0.23) #move back to toggle
     control_arm(35, 100)  
-    move_bot(2.1, 0.2)
+    move_bot(4, 0.06)
     auton_log("done toggles")
-    control_arm(25, 55) 
+    control_arm(25, 55, wait_done=False) #lower arm while turning
 
-    turn_to(-56) # Turn to 1st goal
-    move_bot(46, 1)
-    move_bot(-4.3, 0.13)
+    turn_to(-59) # Turn to 1st goal
+    move_bot(35, 0.6)
+    move_bot(-2, 0.08)
     wait(0.1, SECONDS) # Small delay for stability
     control_arm(0, 35) #Set pin in goal
     Claw.spin(FORWARD, 100, PERCENT) 
-    wait(0.2, SECONDS) #wait for pin to stabilize in goal
+    wait(0.1, SECONDS) #wait for pin to stabilize in goal
     move_bot(-22, 0.3)
     Claw.stop()
     auton_log("scored 1st goal")
 
     control_arm(0, 35, wait_done=False) # lower arm while turning
     turn_to(-22)
+    move_bot(40, 0.57, stop=False, LeftPercent=77, RightPercent=100)
     Claw.spin(REVERSE, 100, PERCENT)
-    move_bot(40, 0.6, stop=False, LeftPercent=78, RightPercent=100)
-    move_bot(8.7, 0.33, stop=False, LeftPercent=86, RightPercent=97)
-    wait(1, SECONDS) #wait for pin to stabilize in goal
+    move_bot(6, 0.2, stop=False, LeftPercent=87, RightPercent=95)
+    wait(0.7, SECONDS) 
     Claw.stop()
     control_arm(30, 35, wait_done=False)
-    turn_to(-170)
+    turn_to(-166)
     auton_log("Turn to Goal 2")
-    move_bot(30, 1)
-    move_bot(-4, 0.1)
+    move_bot(22, 0.5)
     control_arm(10, 35)
     Claw.spin(FORWARD, 100, PERCENT)
     wait(0.3, SECONDS) #wait for pin to stabilize in goal
-    move_bot(-10, 0.25)
+    move_bot(-10, 0.2)
     Claw.stop()
     auton_log("Scored Pin 2")
 
