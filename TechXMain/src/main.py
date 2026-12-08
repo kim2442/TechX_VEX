@@ -165,7 +165,7 @@ def update_claw():
     now = brain.timer.time(MSEC)
 
     if x_pressed and not claw_prev_x:
-        Claw.spin(FORWARD, 100, PERCENT)
+        Claw.spin(FORWARD, 70, PERCENT) #TODO: Add easing to avoid putting stress on the claw chains
         claw_reversing = True
         claw_reverse_started_at = now
         claw_a_pressed_at = None
@@ -176,7 +176,7 @@ def update_claw():
         claw_a_pressed_at = now
     elif a_pressed and claw_a_pressed_at is not None and not claw_reversing:
         if now - claw_a_pressed_at >= CLAW_HOLD_DELAY_MS:
-            Claw.spin(REVERSE, 100, PERCENT)
+            Claw.spin(REVERSE, 70, PERCENT)
 
     if claw_prev_a and not a_pressed:
         Claw.stop(COAST)
@@ -292,8 +292,8 @@ drivetrain.set_turn_threshold(1.5)  # degrees; default is 1
 drivetrain.set_turn_constant(1.0)   # turn kp (0.1 - 4.0); raise if turns stop short, lower if they overshoot
 
 _rolling_move = False  # tracks whether the previous move ended without stopping
-_auton_start_ms = 0
 
+_auton_start_ms = 0 #for use on atuon_log() 
 def auton_log(label):
     """Prints elapsed autonomous time in ms for quick delay debugging."""
     print("[{:>5d} ms] {}".format(brain.timer.time(MSEC) - _auton_start_ms, label))
@@ -648,7 +648,7 @@ def autonomous():
     control_arm(0, 35, wait_done=False) # lower arm while turning
     turn_to(-22)
     move_bot(40, 0.57, stop=False, LeftPercent=77, RightPercent=100)
-    Claw.spin(REVERSE, 100, PERCENT)
+    Claw.spin(REVERSE, 50, PERCENT)
     move_bot(6, 0.2, stop=False, LeftPercent=87, RightPercent=95)
     wait(0.7, SECONDS) 
     Claw.stop()
