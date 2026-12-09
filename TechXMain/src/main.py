@@ -147,44 +147,50 @@ def update_drive():
 
 # --- Claw logic ---
 
-CLAW_HOLD_DELAY_MS = 250      # hold A this long before the claw reverses
+CLAW_HOLD_DELAY_MS = 150      # hold A this long before the claw reverses
 CLAW_X_SPIN_MS = 1500         # how long X spins the claw forward
 
 claw_prev_a = False
 claw_prev_x = False
 claw_a_pressed_at = None
 claw_reversing = False
-claw_reverse_started_at = 0
+claw_x_active = False
+claw_x_started_at = 0
 
 def update_claw():
     """X: spin claw forward for 1.5 s, then hold. A: stop; hold A for 250 ms to spin in reverse."""
     global claw_prev_a, claw_prev_x, claw_a_pressed_at, claw_reversing, claw_reverse_started_at
-
+    global claw_x_active, claw_x_started_at
+    
     a_pressed = controller_1.buttonA.pressing()
     x_pressed = controller_1.buttonX.pressing()
     now = brain.timer.time(MSEC)
 
     if x_pressed and not claw_prev_x:
         Claw.spin(FORWARD, 100, PERCENT)
-        claw_reversing = True
-        claw_reverse_started_at = now
+        claw_x_active = True
+        claw_x_started_at = now
+        claw_reversing = False
         claw_a_pressed_at = None
 
     if a_pressed and not claw_prev_a:
+        claw_x_active = False
         claw_reversing = False
         Claw.stop(COAST)
         claw_a_pressed_at = now
     elif a_pressed and claw_a_pressed_at is not None and not claw_reversing:
         if now - claw_a_pressed_at >= CLAW_HOLD_DELAY_MS:
             Claw.spin(REVERSE, 100, PERCENT)
+            claw_reversing = True
 
-    if claw_prev_a and not a_pressed:
+    if claw_prev_a and not a_pressed and claw_a_pressed_at is not None:
         Claw.stop(COAST)
         claw_a_pressed_at = None
-
-    if claw_reversing and now - claw_reverse_started_at >= CLAW_X_SPIN_MS:
-        Claw.stop(HOLD)
         claw_reversing = False
+
+    if claw_x_active and now - claw_x_started_at >= CLAW_X_SPIN_MS:
+        Claw.stop(HOLD)
+        claw_x_active = False
 
     claw_prev_a = a_pressed
     claw_prev_x = x_pressed
@@ -198,12 +204,19 @@ ARM_HOLD_DELAY_MS = 100
 
 arm_direction = None
 arm_brake_started_at = None
+arm_at_top = False
 
 def update_arm():
     """R1: raise arm. R2: lower arm."""
     global arm_direction, arm_brake_started_at
-
-    if controller_1.buttonR1.pressing() and Arm.position(DEGREES) < ARM_MAX_DEG:
+    global arm_at_top
+    pos = Arm.position(DEGREES)
+    if pos >= ARM_MAX_DEG:
+        arm_at_top = True
+    elif pos <= ARM_MAX_DEG - 10 or not controller_1.buttonR1.pressing():
+        arm_at_top = False
+        
+    if controller_1.buttonR1.pressing() and not arm_at_top:
         target_direction = "up"
     elif controller_1.buttonR2.pressing():
         target_direction = "down"
@@ -276,7 +289,7 @@ WHEEL_CIRCUMFERENCE = WHEEL_DIAMETER * math.pi
 EXT_GEAR_RATIO = 48 / 72 
 MOTOR_REVS_PER_WHEEL_REV = 72 / 48  # 48t (motor) driving 72t (wheel) = 1.5 motor revs per wheel rev
 MAX_CMPS = (200 / 60) * WHEEL_CIRCUMFERENCE / MOTOR_REVS_PER_WHEEL_REV  # ~72.6 cm/s at 100% (green 200 RPM cartridges)
-MIN_DRIVE_PCT = 12  # slowest move_bot speed (~3 cm/s); raise if slow moves stall or creep
+MIN_DRIVE_PCT = 5  # slowest move_bot speed (~3 cm/s); raise if slow moves stall or creep
 
 drivetrain = SmartDrive(
     LeftMotors, RightMotors, inertial_sensor,
@@ -303,66 +316,129 @@ def stall_alert(label):
     controller_1.rumble("--")
     auton_log("STALL: " + label)
 
-def move_bot(cm, seconds, stop=True, LeftPercent=100, RightPercent=100):
-    """Drives centimeter (negative is backward). Reduce seconds to make it faster.
-    stop=False uses COAST mode and keeps driving at speed when the distance is reached.
-    heading (optional, degrees) smoothly arcs toward an absolute heading while driving
-    (mirrored automatically for the right auton side)."""
+def move_bot(cm, seconds, stop=True, LeftPercent=100, RightPercent=100, heading=None):
+    """Drives cm (negative = backward) using Distance PID + optional Heading PID.
+    stop=False runs at speed without braking (no distance ramp) and exits once distance is reached.
+    heading (optional, degrees) drives along an absolute heading (mirrored for right auton)."""
     global _rolling_move
     if seconds <= 0 or cm == 0:
         return
 
-    speed_pct = max(MIN_DRIVE_PCT, min(100, abs(cm) / seconds / MAX_CMPS * 100))
-    direction = FORWARD if cm > 0 else REVERSE
+    max_pct = max(MIN_DRIVE_PCT, min(100.0, abs(cm) / seconds / MAX_CMPS * 100.0))
 
     stop_mode = BRAKE if stop else COAST
     drivetrain.set_stopping(stop_mode)
     LeftMotors.set_stopping(stop_mode)
     RightMotors.set_stopping(stop_mode)
 
-    target_deg = abs(cm) / WHEEL_CIRCUMFERENCE * 360 * MOTOR_REVS_PER_WHEEL_REV
+    deg_to_cm = WHEEL_CIRCUMFERENCE / (360.0 * MOTOR_REVS_PER_WHEEL_REV)
     start_left = LeftMotors.position(DEGREES)
     start_right = RightMotors.position(DEGREES)
     start_time = brain.timer.time(MSEC)
 
-    # Smoothly taper speed over the last 4 cm on stop=True moves 
-    DECEL_DEG = 4.0 / WHEEL_CIRCUMFERENCE * 360 * MOTOR_REVS_PER_WHEEL_REV
-    MIN_STOP_PCT = 14.0
+    # --- Distance PID gains (tune on robot) ---
+    kP = 14.0          # % power per cm of error (higher = snappier short moves)
+    kI = 0.08          # % per cm*tick (helps finish the last 1-2 cm against friction)
+    kD = 22.0          # damping (raise if it overshoots, lower if sluggish)
+    I_ZONE_CM = 5.0    # only accumulate I inside this distance (prevents windup)
+    I_MAX = 15.0       # max I contribution (%)
+    TOLERANCE_CM = 0.5 # acceptable distance error
+    SETTLE_MS = 40     # time inside tolerance before stopping
 
-    last_progress_deg = 0.0
+    # --- Heading PID gains (straightening) ---
+    use_heading = (heading is not None) or (LeftPercent == RightPercent)
+    if heading is not None:
+        target_heading = (-heading if auton_side == "right" else heading) % 360
+    else:
+        target_heading = drivetrain.heading(DEGREES)
+
+    kP_h = 1.5         # % turn correction per degree of drift
+    kD_h = 2.0
+    MAX_TURN_PCT = 30.0
+
+    prev_error_cm = float(cm)
+    integral_cm = 0.0
+    prev_h_error = (target_heading - drivetrain.heading(DEGREES) + 540) % 360 - 180
+    settled_at = None
+
+    last_progress_cm = 0.0
     last_progress_at = start_time
+    max_ms = max(seconds * 2.5, seconds + 0.6) * 1000.0
 
     while True:
         now = brain.timer.time(MSEC)
         elapsed = now - start_time
 
-        traveled_deg = (
-            abs(LeftMotors.position(DEGREES) - start_left)
-            + abs(RightMotors.position(DEGREES) - start_right)
-        ) / 2
-        remaining_deg = target_deg - traveled_deg
+        traveled_cm = (
+            (LeftMotors.position(DEGREES) - start_left)
+            + (RightMotors.position(DEGREES) - start_right)
+        ) / 2.0 * deg_to_cm
+        error_cm = cm - traveled_cm
 
-        if remaining_deg <= 0:
-            break
+        # Exit condition for rolling (stop=False) moves
+        if not stop:
+            if (cm > 0 and error_cm <= 0) or (cm < 0 and error_cm >= 0):
+                break
+            drive_output = max_pct if cm > 0 else -max_pct
+        else:
+            derivative_cm = error_cm - prev_error_cm
+            prev_error_cm = error_cm
 
-        # Exit early if blocked against a goal/toggle
-        if abs(traveled_deg - last_progress_deg) >= 2.0:
-            last_progress_deg = traveled_deg
+            if abs(error_cm) <= TOLERANCE_CM:
+                drivetrain.stop(BRAKE)
+                last_progress_at = now
+                if abs(derivative_cm) < 0.05:
+                    if settled_at is None:
+                        settled_at = now
+                    elif now - settled_at >= SETTLE_MS:
+                        break
+                continue
+            else:
+                settled_at = None
+
+            if abs(error_cm) <= I_ZONE_CM:
+                integral_cm = max(-I_MAX / kI, min(I_MAX / kI, integral_cm + error_cm))
+            else:
+                integral_cm = 0.0
+
+            drive_output = kP * error_cm + kI * integral_cm + kD * derivative_cm
+            drive_output = max(-max_pct, min(max_pct, drive_output))
+
+        # Safety stall + timeout exit
+        if abs(traveled_cm - last_progress_cm) >= 0.2:
+            last_progress_cm = traveled_cm
             last_progress_at = now
         elif stop and elapsed > 200 and now - last_progress_at >= 140:
-            stall_alert("move_bot({}) stuck, {:.1f} cm short".format(
-                cm, remaining_deg / (360 * MOTOR_REVS_PER_WHEEL_REV) * WHEEL_CIRCUMFERENCE))
+            stall_alert("move_bot({}) stuck, {:.1f} cm short".format(cm, error_cm))
+            break
+        if elapsed >= max_ms:
+            stall_alert("move_bot({}) timeout".format(cm))
             break
 
-        cur_pct = speed_pct
-        if stop and remaining_deg < DECEL_DEG and speed_pct > MIN_STOP_PCT:
-            cur_pct = MIN_STOP_PCT + (speed_pct - MIN_STOP_PCT) * (remaining_deg / DECEL_DEG)
+        # Heading correction (keeps robot straight without fighting curved moves)
+        turn_output = 0.0
+        if use_heading:
+            h_error = (target_heading - drivetrain.heading(DEGREES) + 540) % 360 - 180
+            h_deriv = (h_error - prev_h_error + 540) % 360 - 180
+            prev_h_error = h_error
+            turn_output = max(-MAX_TURN_PCT, min(MAX_TURN_PCT, kP_h * h_error + kD_h * h_deriv))
 
-        left_pct = max(0.0, min(100.0, cur_pct * (LeftPercent / 100.0)))
-        right_pct = max(0.0, min(100.0, cur_pct * (RightPercent / 100.0)))
+        if auton_side == "left":
+            left_scale, right_scale = LeftPercent / 100.0, RightPercent / 100.0
+        else:
+            left_scale, right_scale = RightPercent / 100.0, LeftPercent / 100.0
 
-        LeftMotors.spin(direction, left_pct, PERCENT)
-        RightMotors.spin(direction, right_pct, PERCENT)
+        left_cmd = drive_output * left_scale + turn_output
+        right_cmd = drive_output * right_scale - turn_output
+
+        # Preserve ratio if heading correction pushes past 100%
+        peak = max(abs(left_cmd), abs(right_cmd))
+        if peak > 100.0:
+            left_cmd = left_cmd / peak * 100.0
+            right_cmd = right_cmd / peak * 100.0
+
+        LeftMotors.spin(FORWARD if left_cmd >= 0 else REVERSE, abs(left_cmd), PERCENT)
+        RightMotors.spin(FORWARD if right_cmd >= 0 else REVERSE, abs(right_cmd), PERCENT)
         wait(10, MSEC)
 
     if stop:
@@ -412,7 +488,7 @@ def turn_to(heading_deg, stop=True):
         current_heading = drivetrain.heading(DEGREES)
 
         error = (target - current_heading + 540) % 360 - 180
-        derivative = error - prev_error
+        derivative = (error - prev_error + 540) % 360 - 180
         prev_error = error
 
         if abs(error) <= TOLERANCE:
@@ -437,7 +513,7 @@ def turn_to(heading_deg, stop=True):
                 break
 
             output = kP * error + kD * derivative
-            if abs(output) < MIN_PCT and abs(derivative) < 0.08:
+            if abs(output) < MIN_PCT and abs(derivative) < 0.25:
                 output = math.copysign(MIN_PCT, error)
             output = max(-MAX_PCT, min(MAX_PCT, output))
 
@@ -478,12 +554,12 @@ def control_arm(raise_pct, velocity=60, wait_done=True):
         if abs(goal_rotation - pos) <= 3.0:
             break
 
-        # if abs(pos - last_pos) >= 1.5:
-        #     last_pos = pos
-        #     last_progress_at = now
-        # elif now - start_time > 120 and now - last_progress_at >= 100:
-        #     stall_alert("control_arm({}) stuck at {:.0f}%".format(raise_pct, pos / 405 * 100))
-        #     break  # hardstop / stall exit
+        if abs(pos - last_pos) >= 1.5:
+            last_pos = pos
+            last_progress_at = now
+        elif now - start_time > 120 and now - last_progress_at >= 100:
+            stall_alert("control_arm({}) stuck at {:.0f}%".format(raise_pct, pos / 405 * 100))
+            break  # hardstop / stall exit
 
         wait(10, MSEC)
 
@@ -516,6 +592,7 @@ def driver_control():
     claw_sensor.set_position(0, DEGREES) 
     
     controller_1.screen.clear_screen()
+    controller_1.screen.set_cursor(1, 1)
     controller_1.screen.print("driver control!!")
 
     while True:
