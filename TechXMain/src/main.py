@@ -95,8 +95,8 @@ arm_sensor.set_position(0, DEGREES)
 Arm.set_position(0, DEGREES)
 Arm.set_stopping(HOLD) 
 
-fb_filtered = 0.0 #for exponentional moving average
-turn_filtered = 0.0 #for exponentional moving average
+fb_filtered = 0.0 #for exponential moving average
+turn_filtered = 0.0 #for exponential moving average
 
 def update_drive():
     """Reads the joysticks and recomputes left/right drive speeds (deadzone, slow mode, and ratio-preserving scaling applied)."""
@@ -106,7 +106,7 @@ def update_drive():
     fb_raw  = controller_1.axis3.position() / 100.0
     turn_raw = controller_1.axis4.position() / 100.0
 
-    EMA_SIGMA = 0.3 #for exponentional moving averag (lower = more smoothing)
+    EMA_SIGMA = 0.3 #for exponential moving average (lower = more smoothing)
     
     fb_filtered += (fb_raw - fb_filtered) * EMA_SIGMA 
     turn_filtered += (turn_raw - turn_filtered) * EMA_SIGMA
@@ -154,11 +154,13 @@ claw_prev_a = False
 claw_prev_x = False
 claw_a_pressed_at = None
 claw_reversing = False
-claw_reverse_started_at = 0
+claw_x_active = False
+claw_x_started_at = 0
 
 def update_claw():
     """X: spin claw forward for 1.5 s, then hold. A: stop; hold A for 250 ms to spin in reverse."""
-    global claw_prev_a, claw_prev_x, claw_a_pressed_at, claw_reversing, claw_reverse_started_at
+    global claw_prev_a, claw_prev_x, claw_a_pressed_at, claw_reversing
+    global claw_x_active, claw_x_started_at
 
     a_pressed = controller_1.buttonA.pressing()
     x_pressed = controller_1.buttonX.pressing()
@@ -166,25 +168,29 @@ def update_claw():
 
     if x_pressed and not claw_prev_x:
         Claw.spin(FORWARD, 100, PERCENT)
-        claw_reversing = True
-        claw_reverse_started_at = now
+        claw_x_active = True
+        claw_x_started_at = now
+        claw_reversing = False
         claw_a_pressed_at = None
 
     if a_pressed and not claw_prev_a:
+        claw_x_active = False
         claw_reversing = False
         Claw.stop(COAST)
         claw_a_pressed_at = now
     elif a_pressed and claw_a_pressed_at is not None and not claw_reversing:
         if now - claw_a_pressed_at >= CLAW_HOLD_DELAY_MS:
             Claw.spin(REVERSE, 100, PERCENT)
+            claw_reversing = True
 
-    if claw_prev_a and not a_pressed:
+    if claw_prev_a and not a_pressed and claw_a_pressed_at is not None:
         Claw.stop(COAST)
         claw_a_pressed_at = None
-
-    if claw_reversing and now - claw_reverse_started_at >= CLAW_X_SPIN_MS:
-        Claw.stop(HOLD)
         claw_reversing = False
+
+    if claw_x_active and now - claw_x_started_at >= CLAW_X_SPIN_MS:
+        Claw.stop(HOLD)
+        claw_x_active = False
 
     claw_prev_a = a_pressed
     claw_prev_x = x_pressed
@@ -198,12 +204,19 @@ ARM_HOLD_DELAY_MS = 100
 
 arm_direction = None
 arm_brake_started_at = None
+arm_at_top = False
 
 def update_arm():
     """R1: raise arm. R2: lower arm."""
-    global arm_direction, arm_brake_started_at
+    global arm_direction, arm_brake_started_at, arm_at_top
 
-    if controller_1.buttonR1.pressing() and Arm.position(DEGREES) < ARM_MAX_DEG:
+    pos = Arm.position(DEGREES)
+    if pos >= ARM_MAX_DEG:
+        arm_at_top = True
+    elif pos <= ARM_MAX_DEG - 10 or not controller_1.buttonR1.pressing():
+        arm_at_top = False
+
+    if controller_1.buttonR1.pressing() and not arm_at_top:
         target_direction = "up"
     elif controller_1.buttonR2.pressing():
         target_direction = "down"
@@ -229,7 +242,7 @@ def update_arm():
 # --- Autonomous side selector ---
 
 auton_side = "left" #as in the direction of the colored goal
-side_selector_locked = False #D-pad shoudln't change it mid-match
+side_selector_locked = False #D-pad shouldn't change it mid-match
 
 def draw_side_selector():
     """Shows the selected auton side on the controller screen and the brain screen."""
@@ -276,7 +289,7 @@ WHEEL_CIRCUMFERENCE = WHEEL_DIAMETER * math.pi
 EXT_GEAR_RATIO = 48 / 72 
 MOTOR_REVS_PER_WHEEL_REV = 72 / 48  # 48t (motor) driving 72t (wheel) = 1.5 motor revs per wheel rev
 MAX_CMPS = (200 / 60) * WHEEL_CIRCUMFERENCE / MOTOR_REVS_PER_WHEEL_REV  # ~72.6 cm/s at 100% (green 200 RPM cartridges)
-MIN_DRIVE_PCT = 12  # slowest move_bot speed (~3 cm/s); raise if slow moves stall or creep
+MIN_DRIVE_PCT = 12  # slowest move_bot speed; raise if slow moves stall or creep
 
 drivetrain = SmartDrive(
     LeftMotors, RightMotors, inertial_sensor,
@@ -304,13 +317,15 @@ def stall_alert(label):
     auton_log("STALL: " + label)
 
 def move_bot(cm, seconds, stop=True, LeftPercent=100, RightPercent=100):
-    """Drives centimeter (negative is backward). Reduce seconds to make it faster.
+    """Drives cm (negative is backward). Reduce seconds to make it faster.
     stop=False uses COAST mode and keeps driving at speed when the distance is reached.
-    heading (optional, degrees) smoothly arcs toward an absolute heading while driving
-    (mirrored automatically for the right auton side)."""
+    LeftPercent/RightPercent are mirrored automatically for the right auton side."""
     global _rolling_move
     if seconds <= 0 or cm == 0:
         return
+
+    if auton_side == "right":
+        LeftPercent, RightPercent = RightPercent, LeftPercent
 
     speed_pct = max(MIN_DRIVE_PCT, min(100, abs(cm) / seconds / MAX_CMPS * 100))
     direction = FORWARD if cm > 0 else REVERSE
@@ -375,21 +390,17 @@ def move_bot(cm, seconds, stop=True, LeftPercent=100, RightPercent=100):
 
 def turn_to(heading_deg, stop=True):
     """PD turn to an absolute heading in degrees (0 = forward at auton start; positive = right).
-    Set stop=False to finish without braking (COAST) so the next move starts without a full stop.
-    For curved paths, use move_bot(cm, seconds, heading=...) instead."""
+    Set stop=False to finish without braking (COAST) so the next move starts without a full stop."""
     global _rolling_move
     if auton_side == "right": #flip for right auton
         heading_deg = -heading_deg
 
     target = heading_deg % 360
 
-    # Velocity (PERCENT) control: the motor's internal PID adds power as needed, so small
-    # commands still move the robot instead of stalling against friction like low VOLT did.
-    # Gains converted from the old volt tuning (12 V = 100%); retune on the robot.
-    kP = 1           # turning strength (% per degree)
-    kD = 3          # damping / braking
-    MAX_PCT = 80.0     # cap turn speed (was 8 V)
-    MIN_PCT = 10.0      # minimum speed when stopped short of the target
+    kP = 1             # turning strength (% per degree)
+    kD = 3             # damping / braking
+    MAX_PCT = 80.0     # cap turn speed
+    MIN_PCT = 10.0     # minimum speed when stopped short of the target
     TOLERANCE = 2.0    # degrees
     SETTLE_MS = 20     # brief settle inside tolerance
 
@@ -411,8 +422,12 @@ def turn_to(heading_deg, stop=True):
         now = brain.timer.time(MSEC)
         current_heading = drivetrain.heading(DEGREES)
 
+        if now - start_time >= 2500:
+            stall_alert("turn_to({}) timeout".format(heading_deg))
+            break
+
         error = (target - current_heading + 540) % 360 - 180
-        derivative = error - prev_error
+        derivative = (error - prev_error + 540) % 360 - 180
         prev_error = error
 
         if abs(error) <= TOLERANCE:
@@ -478,12 +493,16 @@ def control_arm(raise_pct, velocity=60, wait_done=True):
         if abs(goal_rotation - pos) <= 3.0:
             break
 
-        # if abs(pos - last_pos) >= 1.5:
-        #     last_pos = pos
-        #     last_progress_at = now
-        # elif now - start_time > 120 and now - last_progress_at >= 100:
-        #     stall_alert("control_arm({}) stuck at {:.0f}%".format(raise_pct, pos / 405 * 100))
-        #     break  # hardstop / stall exit
+        if abs(pos - last_pos) >= 1.5:
+            last_pos = pos
+            last_progress_at = now
+        elif now - start_time > 200 and now - last_progress_at >= 150:
+            stall_alert("control_arm({}) stuck at {:.0f}%".format(raise_pct, pos / 405 * 100))
+            break  # hardstop / stall exit
+
+        if now - start_time >= 2000:
+            stall_alert("control_arm({}) timeout".format(raise_pct))
+            break
 
         wait(10, MSEC)
 
@@ -504,8 +523,11 @@ def controller_b_pressed_callback():
         controller_1.screen.print("FAST MODE")
 
 def controller_down_pressed_callback(): #workaround for firmware bug where motors lock up after program termination
-    Arm.set_stopping(BRAKE)
-    #TODO: use brain.program_stop()
+    Arm.stop(COAST)
+    LeftMotors.stop(COAST)
+    RightMotors.stop(COAST)
+    Claw.stop(COAST)
+    brain.program_stop()
 
 # --- Driver Control (Main Loop) ---
 
@@ -516,6 +538,7 @@ def driver_control():
     claw_sensor.set_position(0, DEGREES) 
     
     controller_1.screen.clear_screen()
+    controller_1.screen.set_cursor(1, 1)
     controller_1.screen.print("driver control!!")
 
     while True:
@@ -617,14 +640,14 @@ def autonomous():
 
     #move_bot(cm, seconds): speed = distance / time (max 70 cm/s)
 
- #   move_bot(20,5) #testing
+    #move_bot(20,5) #testing
    
     #Free toggle mechanism (initially tied down by rubber bands for space)
     control_arm(10, 80)
     move_bot(18, 0.3)
     control_arm(40, 100) #raise arm to free toggle
-     # Small delay for stability
-    control_arm(0, 60) 
+    # Small delay for stability
+    control_arm(5, 60) 
     auton_log("freed toggle")
 
     #Do toggle
@@ -649,10 +672,10 @@ def autonomous():
     turn_to(-22)
     Claw.spin(REVERSE, 100, PERCENT)
     move_bot(40, 0.6, stop=False, LeftPercent=77, RightPercent=95)
-    move_bot(8.3, 0.3, stop=False, LeftPercent=83, RightPercent=95)
+    move_bot(8.3, 0.3, stop=False, LeftPercent=83, RightPercent=95)  # NOTE: keeps driving during wait(1.2); set stop=True if you want it parked
     wait(1.2, SECONDS) #wait for pin to stabilize in goal
     Claw.stop()
-    control_arm(30, 35, wait_done=False)
+    control_arm(38, 35, wait_done=False)
     turn_to(-170)
     auton_log("Turn to Goal 2")
     move_bot(30, 1)
