@@ -523,12 +523,6 @@ def turn_to(heading_deg, stop=True):
             elif now - start_time > STALL_GRACE_MS and now - last_progress_at >= STALL_MS:
                 stall_alert("turn_to({}) stuck at {:.1f} deg".format(heading_deg, current_heading))
                 break
-            elif now - start_time > STALL_GRACE_MS and now - last_progress_at >= STALL_MS:
-                stall_alert("turn_to({}) stuck at {:.1f} deg".format(heading_deg, current_heading))
-                break
-        if now - start_time >= 2500:
-            stall_alert("turn_to({}) timeout".format(heading_deg))
-            break
 
             output = kP * error + kD * derivative
             if abs(output) < MIN_PCT and abs(derivative) < 0.25:
@@ -536,6 +530,10 @@ def turn_to(heading_deg, stop=True):
             output = max(-MAX_PCT, min(MAX_PCT, output))
 
             drivetrain.turn(RIGHT if output > 0 else LEFT, abs(output), PERCENT)
+
+        if now - start_time >= 2500:
+            stall_alert("turn_to({}) timeout".format(heading_deg))
+            break
 
         wait(10, MSEC)
 
