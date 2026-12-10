@@ -122,14 +122,14 @@ def update_drive():
     if abs(fb_filtered) >= DRIVE_DEADZONE:
         forwardback = math.copysign((2**abs(fb_filtered) - 1) * 100, fb_filtered)
     elif abs(fb_small_filtered) >= DRIVE_SMALL_DEADZONE:
-        forwardback = math.copysign(abs(fb_small_filtered) * 10, fb_small_filtered)
+        forwardback = math.copysign(abs(fb_small_filtered) * 25, fb_small_filtered)
     else:
         forwardback = 0
 
     if abs(turn_filtered) >= DRIVE_DEADZONE:
         turning = ((3/4 * turn_filtered * abs(turn_filtered)) + (1/4 * turn_filtered)) * 100
     elif abs(turn_small_filtered) >= DRIVE_SMALL_DEADZONE:
-        turning = math.copysign(abs(turn_small_filtered) * 10, turn_small_filtered)
+        turning = math.copysign(abs(turn_small_filtered) * 25, turn_small_filtered)
     else:
         turning = 0
 
@@ -419,7 +419,7 @@ def move_bot(cm, seconds, stop=True, LeftPercent=100, RightPercent=100, heading=
         if abs(traveled_cm - last_progress_cm) >= 0.2:
             last_progress_cm = traveled_cm
             last_progress_at = now
-        elif stop and elapsed > 200 and now - last_progress_at >= 140:
+        elif stop and elapsed > 250 and now - last_progress_at >= 180:
             stall_alert("move_bot({}) stuck, {:.1f} cm short".format(cm, error_cm))
             break
         if elapsed >= max_ms:
@@ -461,36 +461,33 @@ def move_bot(cm, seconds, stop=True, LeftPercent=100, RightPercent=100, heading=
     else:
         _rolling_move = True
 
+
 def turn_to(heading_deg, stop=True):
-    """PD turn to an absolute heading in degrees (0 = forward at auton start; positive = right).
-    Set stop=False to finish without braking (COAST) so the next move starts without a full stop.
-    For curved paths, use move_bot(cm, seconds, heading=...) instead."""
+    """PD turn to an absolute heading in degrees.
+    0 = forward at auton start; positive = right.
+    Uses direct motor control, not SmartDrive turn().
+    """
     global _rolling_move
-    if auton_side == "right": #flip for right auton
+
+    if auton_side == "right":
         heading_deg = -heading_deg
 
     target = heading_deg % 360
 
-    # Velocity (PERCENT) control: the motor's internal PID adds power as needed, so small
-    # commands still move the robot instead of stalling against friction like low VOLT did.
-    # Gains converted from the old volt tuning (12 V = 100%); retune on the robot.
-    kP = 1           # turning strength (% per degree)
-    kD = 3          # damping / braking
-    MAX_PCT = 80.0     # cap turn speed (was 8 V)
-    MIN_PCT = 10.0      # minimum speed when stopped short of the target
-    TOLERANCE = 2.0    # degrees
-    SETTLE_MS = 20     # brief settle inside tolerance
+    kP = 1.2
+    kD = 3.0
+    MAX_PCT = 80.0
+    MIN_PCT = 15.0
+    TOLERANCE = 2.5
+    SETTLE_MS = 20
 
-    # Stall exit: give up if heading barely changes while power is applied (blocked robot)
     STALL_DEG = 0.5
-    STALL_MS = 150
+    STALL_MS = 250
     STALL_GRACE_MS = 200
-
-    stop_mode = BRAKE if stop else COAST
-    drivetrain.set_stopping(stop_mode)
 
     prev_error = (target - drivetrain.heading(DEGREES) + 540) % 360 - 180
     settled_at = None
+
     start_time = brain.timer.time(MSEC)
     last_progress_heading = drivetrain.heading(DEGREES)
     last_progress_at = start_time
@@ -506,8 +503,12 @@ def turn_to(heading_deg, stop=True):
         if abs(error) <= TOLERANCE:
             if not stop:
                 break
-            drivetrain.stop(BRAKE)
-            last_progress_at = now  # not pushing, so not stalled
+
+            LeftMotors.stop(BRAKE)
+            RightMotors.stop(BRAKE)
+
+            last_progress_at = now
+
             if abs(derivative) < 0.35:
                 if settled_at is None:
                     settled_at = now
@@ -516,20 +517,44 @@ def turn_to(heading_deg, stop=True):
         else:
             settled_at = None
 
-            moved = abs((current_heading - last_progress_heading + 540) % 360 - 180)
+            moved = abs(
+                (current_heading - last_progress_heading + 540) % 360 - 180
+            )
+
             if moved >= STALL_DEG:
                 last_progress_heading = current_heading
                 last_progress_at = now
+
             elif now - start_time > STALL_GRACE_MS and now - last_progress_at >= STALL_MS:
-                stall_alert("turn_to({}) stuck at {:.1f} deg".format(heading_deg, current_heading))
+                stall_alert(
+                    "turn_to({}) stuck at {:.1f} deg".format(
+                        heading_deg, current_heading
+                    )
+                )
                 break
 
             output = kP * error + kD * derivative
+
             if abs(output) < MIN_PCT and abs(derivative) < 0.25:
                 output = math.copysign(MIN_PCT, error)
+
             output = max(-MAX_PCT, min(MAX_PCT, output))
 
-            drivetrain.turn(RIGHT if output > 0 else LEFT, abs(output), PERCENT)
+            # Direct differential drive control
+            left_cmd = output
+            right_cmd = -output
+
+            LeftMotors.spin(
+                FORWARD if left_cmd >= 0 else REVERSE,
+                abs(left_cmd),
+                PERCENT
+            )
+
+            RightMotors.spin(
+                FORWARD if right_cmd >= 0 else REVERSE,
+                abs(right_cmd),
+                PERCENT
+            )
 
         if now - start_time >= 2500:
             stall_alert("turn_to({}) timeout".format(heading_deg))
@@ -538,7 +563,8 @@ def turn_to(heading_deg, stop=True):
         wait(10, MSEC)
 
     if stop:
-        drivetrain.stop(BRAKE)
+        LeftMotors.stop(BRAKE)
+        RightMotors.stop(BRAKE)
         _rolling_move = False
     else:
         _rolling_move = True
@@ -711,7 +737,7 @@ def autonomous():
     #move_bot(cm, seconds): speed = distance / time (max 70 cm/s)
 
  #   move_bot(20,5) #testing
-   
+    auton_log("start")
     #Free toggle mechanism (initially tied down by rubber bands for space)
     control_arm(10, 80)
     move_bot(18, 0.28)
@@ -721,14 +747,14 @@ def autonomous():
     auton_log("freed toggle")
 
     #Do toggle
-    move_bot(-13, 0.23) #move back to toggle
-    control_arm(35, 100)  
+    move_bot(-14, 0.23) #move back to toggle
+    control_arm(40, 100)  
     move_bot(4, 0.06)
     auton_log("done toggles")
     control_arm(25, 55, wait_done=False) #lower arm while turning
 
     turn_to(-59) # Turn to 1st goal
-    move_bot(35, 0.6)
+    move_bot(38, 0.6)
     move_bot(-2, 0.08)
     wait(0.1, SECONDS) # Small delay for stability
     control_arm(0, 35) #Set pin in goal
@@ -740,15 +766,15 @@ def autonomous():
 
     control_arm(0, 35, wait_done=False) # lower arm while turning
     turn_to(-22)
-    move_bot(40, 0.57, stop=False, LeftPercent=77, RightPercent=100)
-    Claw.spin(REVERSE, 50, PERCENT)
+    move_bot(40, 0.57, stop=False, LeftPercent=80, RightPercent=98)
+    Claw.spin(REVERSE, 80, PERCENT)
     move_bot(6, 0.2, stop=False, LeftPercent=87, RightPercent=95)
     wait(0.7, SECONDS) 
     Claw.stop()
     control_arm(30, 35, wait_done=False)
     turn_to(-166)
     auton_log("Turn to Goal 2")
-    move_bot(22, 0.5)
+    move_bot(19.5, 0.5)
     control_arm(10, 35)
     Claw.spin(FORWARD, 100, PERCENT)
     wait(0.3, SECONDS) #wait for pin to stabilize in goal
