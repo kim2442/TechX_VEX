@@ -97,32 +97,41 @@ Arm.set_stopping(HOLD)
 
 fb_filtered = 0.0 #for exponentional moving average
 turn_filtered = 0.0 #for exponentional moving average
-
+turn_small_filtered = 0.0 #for exponentional moving average
+fb_small_filtered = 0.0 #for exponentional moving average
 def update_drive():
     """Reads the joysticks and recomputes left/right drive speeds (deadzone, slow mode, and ratio-preserving scaling applied)."""
     global forwardback, turning, leftspeed, rightspeed, slow_mode
-    global fb_filtered, turn_filtered
+    global fb_filtered, turn_filtered, fb_small_filtered, turn_small_filtered
 
     fb_raw  = controller_1.axis3.position() / 100.0
     turn_raw = controller_1.axis4.position() / 100.0
-
+    fb_small_raw  = controller_1.axis2.position() / 100.0
+    turn_small_raw = controller_1.axis1.position() / 100.0
     EMA_SIGMA = 0.3 #for exponentional moving averag (lower = more smoothing)
     
     fb_filtered += (fb_raw - fb_filtered) * EMA_SIGMA 
     turn_filtered += (turn_raw - turn_filtered) * EMA_SIGMA
+    fb_small_filtered += (fb_small_raw - fb_small_filtered) * EMA_SIGMA 
+    turn_small_filtered += (turn_small_raw - turn_small_filtered) * EMA_SIGMA
 
     # deadzone 
     DRIVE_DEADZONE = 0.02  
-    
-    if abs(fb_filtered) < DRIVE_DEADZONE:
-        forwardback = 0
-    else:
-        forwardback = math.copysign((2**abs(fb_filtered) - 1) * 100, fb_filtered) #TODO: need update notebook
+    DRIVE_SMALL_DEADZONE = 0.05  
 
-    if abs(turn_filtered) < DRIVE_DEADZONE:
-        turning = 0
+    if abs(fb_filtered) >= DRIVE_DEADZONE:
+        forwardback = math.copysign((2**abs(fb_filtered) - 1) * 100, fb_filtered)
+    elif abs(fb_small_filtered) >= DRIVE_SMALL_DEADZONE:
+        forwardback = math.copysign(abs(fb_small_filtered) * 10, fb_small_filtered)
     else:
-        turning = ((3/4 * turn_filtered * abs(turn_filtered)) + (1/4 * turn_filtered)) * 100 #TODO: need update notebook
+        forwardback = 0
+
+    if abs(turn_filtered) >= DRIVE_DEADZONE:
+        turning = ((3/4 * turn_filtered * abs(turn_filtered)) + (1/4 * turn_filtered)) * 100
+    elif abs(turn_small_filtered) >= DRIVE_SMALL_DEADZONE:
+        turning = math.copysign(abs(turn_small_filtered) * 10, turn_small_filtered)
+    else:
+        turning = 0
 
     # Slow mode: scale inputs down for finer control
     if slow_mode:
@@ -392,6 +401,10 @@ def move_bot(cm, seconds, stop=True, LeftPercent=100, RightPercent=100, heading=
                         settled_at = now
                     elif now - settled_at >= SETTLE_MS:
                         break
+                if elapsed >= max_ms:
+                    stall_alert("move_bot({}) timeout".format(cm))
+                    break
+                wait(10, MSEC)
                 continue
             else:
                 settled_at = None
@@ -414,6 +427,7 @@ def move_bot(cm, seconds, stop=True, LeftPercent=100, RightPercent=100, heading=
         if elapsed >= max_ms:
             stall_alert("move_bot({}) timeout".format(cm))
             break
+        
 
         # Heading correction (keeps robot straight without fighting curved moves)
         turn_output = 0.0
@@ -511,6 +525,12 @@ def turn_to(heading_deg, stop=True):
             elif now - start_time > STALL_GRACE_MS and now - last_progress_at >= STALL_MS:
                 stall_alert("turn_to({}) stuck at {:.1f} deg".format(heading_deg, current_heading))
                 break
+            elif now - start_time > STALL_GRACE_MS and now - last_progress_at >= STALL_MS:
+                stall_alert("turn_to({}) stuck at {:.1f} deg".format(heading_deg, current_heading))
+                break
+        if now - start_time >= 2500:
+            stall_alert("turn_to({}) timeout".format(heading_deg))
+            break
 
             output = kP * error + kD * derivative
             if abs(output) < MIN_PCT and abs(derivative) < 0.25:
