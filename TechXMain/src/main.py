@@ -42,8 +42,7 @@ claw_sensor = Rotation(Ports.PORT13, False)
 inertial_sensor = Inertial(Ports.PORT5)
 controller_1 = Controller(PRIMARY)
 
-# Calibrate inertial sensor 
-# (takes a few seconds, make sure robot is still)
+# Calibrate inertial sensor (takes a few seconds, make sure robot is still)
 inertial_sensor.calibrate()
 while inertial_sensor.is_calibrating():
     wait(50, MSEC)
@@ -69,14 +68,9 @@ controller_precision = 0
 def console_format(variable):
     """Formats a variable for printing with specified decimal precision."""
     if isinstance(variable, str):
-        return variable
-    
-    # Determine precision
-    precision = 6 if console_precision is None else console_precision
-    
-    # Format the number
+        return variable  
+    precision = 6 if console_precision is None else console_precision   
     return "{0:.{1}f}".format(variable, precision)
-
 
 # --- Drive logic ---
 
@@ -103,6 +97,7 @@ def update_drive():
     global forwardback, turning, leftspeed, rightspeed, slow_mode
     global fb_EMA, turn_EMA
 
+    #remember controller axes are in percentages!
     fb_raw  = controller_1.axis3.position() / 100.0
     turn_raw = controller_1.axis4.position() / 100.0
     
@@ -141,8 +136,8 @@ def update_drive():
     # Keep the ratio between the two sides
     max_speed = max(abs(leftspeed), abs(rightspeed))
 
-    if max_speed > 100:
-        leftspeed = leftspeed / max_speed * 100
+    if max_speed > 100: #normalize
+        leftspeed = leftspeed / max_speed * 100 
         rightspeed = rightspeed / max_speed * 100
 
     # Slow the drive slightly as the arm is raised (up to 35% slower at full height)
@@ -242,7 +237,7 @@ def update_arm():
             arm_brake_started_at = brain.timer.time(MSEC)
     elif arm_brake_started_at is not None:
         if brain.timer.time(MSEC) - arm_brake_started_at >= ARM_HOLD_DELAY_MS:
-            Arm.stop(HOLD)
+            Arm.stop(HOLD) #HOLD only after a brief BRAKE slowdown (helps stop bouncing)
             arm_brake_started_at = None
    
 # --- Autonomous side selector ---
@@ -303,7 +298,7 @@ drivetrain = SmartDrive(
     320, #width
     217, #length
     MM,
-    EXT_GEAR_RATIO,  # TODO: verify with a 60 cm drive_for test; if it goes ~40 cm or ~90 cm, use 1 / GEAR_RATIO
+    EXT_GEAR_RATIO, 
 )
 drivetrain.set_stopping(BRAKE)
 drivetrain.set_turn_velocity(40, PERCENT)
@@ -314,11 +309,11 @@ _rolling_move = False  # tracks whether the previous move ended without stopping
 _auton_start_ms = 0
 
 def auton_log(label):
-    """Prints elapsed autonomous time in ms for quick delay debugging."""
+    """Prints elapsed autonomous time in ms."""
     print("[{:>5d} ms] {}".format(brain.timer.time(MSEC) - _auton_start_ms, label))
 
 def stall_alert(label):
-    """Buzzes the controller and logs when a motion gives up because the robot is stuck."""
+    """Buzzes and logs when a motion gives up because the robot is stuck."""
     controller_1.rumble("--")
     auton_log("STALL: " + label)
 
@@ -327,7 +322,7 @@ def move_bot(cm, seconds, stop=True, LeftPercent=100, RightPercent=100):
     stop=False uses COAST mode and keeps driving at speed when the distance is reached.
     LeftPercent/RightPercent are mirrored automatically for the right auton side."""
     global _rolling_move
-    if seconds <= 0 or cm == 0:
+    if seconds <= 0: #defensive coding
         return
 
     if auton_side == "right":
@@ -346,7 +341,7 @@ def move_bot(cm, seconds, stop=True, LeftPercent=100, RightPercent=100):
     start_right = RightMotors.position(DEGREES)
     start_time = brain.timer.time(MSEC)
 
-    # Smoothly taper speed over the last 4 cm on stop=True moves 
+    # Smoothly taper down speed over the last 4 cm on stop=True  
     DECEL_DEG = 4.0 / WHEEL_CIRCUMFERENCE * 360 * MOTOR_REVS_PER_WHEEL_REV
     MIN_STOP_PCT = 14.0
 
@@ -665,7 +660,7 @@ def autonomous():
 
     turn_to(-60) # Turn to 1st goal
     move_bot(46, 1)
-    move_bot(-4.3, 0.13)
+    move_bot(-3, 0.13)
     wait(0.1, SECONDS) # Small delay for stability
     control_arm(3, 35) #Set pin in goal
     Claw.spin(FORWARD, 100, PERCENT) 
@@ -677,8 +672,8 @@ def autonomous():
     control_arm(0, 35, wait_done=False) # lower arm while turning
     turn_to(-22)
     Claw.spin(REVERSE, 100, PERCENT)
-    move_bot(40, 0.6, stop=False, LeftPercent=77, RightPercent=95)
-    move_bot(8.3, 0.3, stop=False, LeftPercent=83, RightPercent=95)  # NOTE: keeps driving during wait(1.2); set stop=True if you want it parked
+    move_bot(40, 0.6, stop=False, LeftPercent=80, RightPercent=94)
+    move_bot(8.3, 0.3, stop=False, LeftPercent=88, RightPercent=95)  
     wait(1.2, SECONDS) #wait for pin to stabilize in goal
     Claw.stop()
     control_arm(38, 35, wait_done=False)
@@ -741,7 +736,7 @@ def overheat_monitor():
 
         wait(1, SECONDS)
 
-overheat_thread = Thread(overheat_monitor)
+overheat_thread = Thread(overheat_monitor) #in-built thread in VEXos, not python
 
 # Clear console output buffer before starting main loop
 print("\033[2J")
