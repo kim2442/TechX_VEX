@@ -95,34 +95,40 @@ arm_sensor.set_position(0, DEGREES)
 Arm.set_position(0, DEGREES)
 Arm.set_stopping(HOLD) 
 
-fb_filtered = 0.0 #for exponential moving average
-turn_filtered = 0.0 #for exponential moving average
+fb_EMA = 0.0 #for exponential moving average
+turn_EMA = 0.0 #for exponential moving average
 
 def update_drive():
     """Reads the joysticks and recomputes left/right drive speeds (deadzone, slow mode, and ratio-preserving scaling applied)."""
     global forwardback, turning, leftspeed, rightspeed, slow_mode
-    global fb_filtered, turn_filtered
+    global fb_EMA, turn_EMA
 
     fb_raw  = controller_1.axis3.position() / 100.0
     turn_raw = controller_1.axis4.position() / 100.0
+    
+    fb_raw_small = controller_1.axis2.position() / 100.0
+    turn_raw_small = controller_1.axis1.position() / 100.0
 
     EMA_SIGMA = 0.3 #for exponential moving average (lower = more smoothing)
     
-    fb_filtered += (fb_raw - fb_filtered) * EMA_SIGMA 
-    turn_filtered += (turn_raw - turn_filtered) * EMA_SIGMA
+    fb_EMA += (fb_raw - fb_EMA) * EMA_SIGMA 
+    turn_EMA += (turn_raw - turn_EMA) * EMA_SIGMA
 
     # deadzone 
     DRIVE_DEADZONE = 0.02  
     
-    if abs(fb_filtered) < DRIVE_DEADZONE:
+    if abs(fb_EMA) < DRIVE_DEADZONE:
         forwardback = 0
-    else:
-        forwardback = math.copysign((2**abs(fb_filtered) - 1) * 100, fb_filtered) #TODO: need update notebook
+    else: 
+        forwardback = math.copysign((2**abs(fb_EMA) - 1) * 100, fb_EMA) #TODO: need update notebook
 
-    if abs(turn_filtered) < DRIVE_DEADZONE:
+    if abs(turn_EMA) < DRIVE_DEADZONE:
         turning = 0
     else:
-        turning = ((3/4 * turn_filtered * abs(turn_filtered)) + (1/4 * turn_filtered)) * 100 #TODO: need update notebook
+        turning = ((3/4 * turn_EMA * abs(turn_EMA)) + (1/4 * turn_EMA)) * 100 #TODO: need update notebook
+
+    turning += (turn_raw_small*20)
+    forwardback += (fb_raw_small*20)
 
     # Slow mode: scale inputs down for finer control
     if slow_mode:
@@ -227,10 +233,10 @@ def update_arm():
         arm_direction = target_direction
         if target_direction == "up":
             arm_brake_started_at = None
-            Arm.spin(FORWARD, ARM_UP_MAX_VOLT, VOLT)
+            Arm.spin(FORWARD, ARM_UP_MAX_VOLT, VOLT)  # pyright: ignore[reportArgumentType]
         elif target_direction == "down":
             arm_brake_started_at = None
-            Arm.spin(REVERSE, ARM_DOWN_MAX_VOLT, VOLT)
+            Arm.spin(REVERSE, ARM_DOWN_MAX_VOLT, VOLT)  # pyright: ignore[reportArgumentType]
         else:
             Arm.stop(BRAKE)
             arm_brake_started_at = brain.timer.time(MSEC)
@@ -522,12 +528,12 @@ def controller_b_pressed_callback():
     else:
         controller_1.screen.print("FAST MODE")
 
-def controller_down_pressed_callback(): #workaround for firmware bug where motors lock up after program termination
-    Arm.stop(COAST)
-    LeftMotors.stop(COAST)
-    RightMotors.stop(COAST)
-    Claw.stop(COAST)
-    brain.program_stop()
+# def controller_down_pressed_callback(): #workaround for firmware bug where motors lock up after program termination
+#     Arm.stop(COAST)
+#     LeftMotors.stop(COAST)
+#     RightMotors.stop(COAST)
+#     Claw.stop(COAST)
+#     brain.program_stop()
 
 # --- Driver Control (Main Loop) ---
 
@@ -604,7 +610,7 @@ wait(200, MSEC)
 #controller_1.buttonA.pressed(controller_a_pressed_callback)
 controller_1.buttonB.pressed(controller_b_pressed_callback)
 #controller_1.buttonX.pressed(controller_x_pressed_callback)
-controller_1.buttonDown.pressed(controller_down_pressed_callback)
+#controller_1.buttonDown.pressed(controller_down_pressed_callback)
 controller_1.buttonLeft.pressed(controller_left_pressed_callback)
 controller_1.buttonRight.pressed(controller_right_pressed_callback)
 
