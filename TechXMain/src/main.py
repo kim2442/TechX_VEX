@@ -683,10 +683,20 @@ def autonomous():
     move_bot(-4, 0.1)
     control_arm(12, 35, wait_done=True)
     Claw.spin(FORWARD, 100, PERCENT)
-    wait(0.5, SECONDS) #wait for pin to stabilize in goal
+    wait(0.4, SECONDS) #wait for pin to stabilize in goal
     move_bot(-10, 0.25)
     Claw.stop()
+    auton_log("scored 2nd goal")
 
+    #score third goal
+    turn_to(-135)
+    move_bot(30, 0.5)
+    Claw.spin(REVERSE, 100, PERCENT)
+    move_bot(8.3, 0.3, stop=False)
+    wait(1.2, SECONDS) #wait for pin to stabilize in goal
+    Claw.stop()
+    auton_log("scored 3rd goal")
+    
 # --- Overheat Warning ---
 # V5 motors start cutting power around 55 C, so warn a bit before that.
 OVERHEAT_WARN_C = 50   # warn at or above this
